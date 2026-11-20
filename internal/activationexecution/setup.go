@@ -27,8 +27,9 @@ func SetupControllers(mgr manager.Manager, logger logr.Logger, excludedNamespace
 	}
 
 	if err := (&internalcontroller.StageRouteCleanupReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
+		Client:         mgr.GetClient(),
+		Scheme:         mgr.GetScheme(),
+		ClientProvider: clientProvider,
 	}).SetupWithManager(mgr, excludedNamespaces); err != nil {
 		logger.Error(err, "unable to create controller", "controller", "StageRouteCleanup")
 		return err
