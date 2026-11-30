@@ -6,18 +6,18 @@ permissions:
 jobs:
   lint:
     name: Lint
-    uses: konfidence-project/.github/.github/workflows/golang-lint.yaml@ef25064d200c2da0789c100878a4ee29a147518d # v5.0.0
+    uses: konfidence-project/.github/.github/workflows/golang-lint.yaml@0f9c7cb51a008531b2e1e7d01643a0c98e98fa10 # v5.0.1
     with:
       codegen-cmd: fmt vet
   reuse-lint:
     name: REUSE
-    uses: konfidence-project/.github/.github/workflows/reuse-lint.yaml@ef25064d200c2da0789c100878a4ee29a147518d # v5.0.0
+    uses: konfidence-project/.github/.github/workflows/reuse-lint.yaml@0f9c7cb51a008531b2e1e7d01643a0c98e98fa10 # v5.0.1
   test:
     name: Test
-    uses: konfidence-project/.github/.github/workflows/test.yaml@ef25064d200c2da0789c100878a4ee29a147518d # v5.0.0
+    uses: konfidence-project/.github/.github/workflows/test.yaml@0f9c7cb51a008531b2e1e7d01643a0c98e98fa10 # v5.0.1
     with:
       test-cmd: test
   build:
     name: Build / Orchestrator
     needs: [lint, reuse-lint, test]
-    uses: konfidence-project/.github/.github/workflows/goreleaser-pr.yaml@ef25064d200c2da0789c100878a4ee29a147518d # v5.0.0
+    uses: konfidence-project/.github/.github/workflows/goreleaser-pr.yaml@0f9c7cb51a008531b2e1e7d01643a0c98e98fa10 # v5.0.1
