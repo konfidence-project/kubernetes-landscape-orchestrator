@@ -75,93 +75,117 @@ func serve(handler http.Handler, method, target, body string) int {
 }
 
 var _ = Describe("Vector Data Service HTTP metrics", func() {
-	var service *VectorDataService
+	const sampleRoute = "/sample/{id}"
 
 	BeforeEach(func() {
-		service = newTestService(nil)
 		// The metrics are process-wide, so every spec starts from empty series.
 		httpRequestsTotal.Reset()
 		httpRequestDuration.Reset()
 	})
 
-	It("does not expose /metrics on the data port", func() {
-		Expect(serve(service.routes(), http.MethodGet, "/metrics", "")).To(Equal(http.StatusNotFound))
-	})
+	Describe("instrument", func() {
+		var sample *http.ServeMux
 
-	It("counts requests and observes latency by method and route", func() {
-		Expect(serve(service.routes(), http.MethodGet, "/healthz", "")).To(Equal(http.StatusOK))
-		Expect(serve(service.routes(), http.MethodGet, "/healthz", "")).To(Equal(http.StatusOK))
-
-		families := gather()
-		Expect(series(families, requestsTotalMetric)).To(ConsistOf(
-			requestLabels("get", "/healthz", "200"),
-		))
-		Expect(families[requestsTotalMetric].GetMetric()[0].GetCounter().GetValue()).To(Equal(2.0))
-
-		Expect(series(families, requestDurationMetric)).To(ConsistOf(
-			map[string]string{"method": "get", "route": "/healthz"},
-		))
-		Expect(families[requestDurationMetric].GetMetric()[0].GetHistogram().GetSampleCount()).To(Equal(uint64(2)))
-	})
-
-	It("labels a parameterised route with its pattern, never the raw path", func() {
-		body := `{"context":{"targetingKey":"vector-without-configmap"}}`
-		Expect(serve(service.routes(), http.MethodPost, SingleFlagEndpoint+"raw-flag-key-4711", body)).To(Equal(http.StatusNotFound))
-
-		Expect(series(gather(), requestsTotalMetric)).To(ConsistOf(
-			requestLabels("post", singleFlagRoute, "404"),
-		))
-	})
-
-	It("labels requests no route matched as unmatched and keeps the mux's status codes", func() {
-		Expect(serve(service.routes(), http.MethodGet, "/does/not/exist/abc123", "")).To(Equal(http.StatusNotFound))
-		Expect(serve(service.routes(), http.MethodGet, "/ofrep/v1/evaluate/flags", "")).To(Equal(http.StatusMethodNotAllowed))
-
-		Expect(series(gather(), requestsTotalMetric)).To(ConsistOf(
-			requestLabels("get", unmatchedRoute, "404"),
-			requestLabels("get", unmatchedRoute, "405"),
-		))
-	})
-
-	It("collapses non-standard methods into one label value", func() {
-		for i := range 20 {
-			serve(service.routes(), fmt.Sprintf("X%d", i), "/healthz", "")
-		}
-
-		families := gather()
-		Expect(families[requestsTotalMetric].GetMetric()).To(HaveLen(1))
-		Expect(labelsOf(families[requestsTotalMetric].GetMetric()[0])).To(HaveKeyWithValue("method", "unknown"))
-	})
-
-	It("tracks requests in flight", func() {
-		entered := make(chan struct{})
-		release := make(chan struct{})
-		blocking := newTestService(func() bool {
-			close(entered)
-			<-release
-			return true
+		BeforeEach(func() {
+			sample = http.NewServeMux()
+			sample.HandleFunc("GET "+sampleRoute, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			})
 		})
 
-		// Unblock the handler even when an assertion below fails, so the goroutine does not leak.
-		var releaseOnce sync.Once
-		unblock := func() { releaseOnce.Do(func() { close(release) }) }
-		DeferCleanup(unblock)
+		It("counts requests and observes latency by method and route pattern, never the raw path", func() {
+			Expect(serve(instrument(sample), http.MethodGet, "/sample/raw-4711", "")).To(Equal(http.StatusOK))
+			Expect(serve(instrument(sample), http.MethodGet, "/sample/raw-4712", "")).To(Equal(http.StatusOK))
 
-		done := make(chan int, 1)
-		go func() {
-			defer GinkgoRecover()
-			done <- serve(blocking.routes(), http.MethodGet, "/readyz", "")
-		}()
-		Eventually(entered).Should(BeClosed())
+			families := gather()
+			Expect(series(families, requestsTotalMetric)).To(ConsistOf(requestLabels("get", sampleRoute, "200")))
+			Expect(families[requestsTotalMetric].GetMetric()[0].GetCounter().GetValue()).To(Equal(2.0))
 
-		inFlight := func() float64 {
-			return gather()[requestsInFlightMetric].GetMetric()[0].GetGauge().GetValue()
-		}
-		Expect(inFlight()).To(Equal(1.0))
+			Expect(series(families, requestDurationMetric)).To(ConsistOf(
+				map[string]string{"method": "get", "route": sampleRoute},
+			))
+			Expect(families[requestDurationMetric].GetMetric()[0].GetHistogram().GetSampleCount()).To(Equal(uint64(2)))
+		})
 
-		unblock()
-		Eventually(done).Should(Receive(Equal(http.StatusOK)))
-		Expect(inFlight()).To(Equal(0.0))
+		It("labels requests no route matched as unmatched and keeps the mux's status codes", func() {
+			Expect(serve(instrument(sample), http.MethodGet, "/does/not/exist/abc123", "")).To(Equal(http.StatusNotFound))
+			Expect(serve(instrument(sample), http.MethodPost, "/sample/1", "")).To(Equal(http.StatusMethodNotAllowed))
+
+			Expect(series(gather(), requestsTotalMetric)).To(ConsistOf(
+				requestLabels("get", unmatchedRoute, "404"),
+				requestLabels("post", unmatchedRoute, "405"),
+			))
+		})
+
+		It("collapses non-standard methods into one label value", func() {
+			for i := range 20 {
+				serve(instrument(sample), fmt.Sprintf("X%d", i), "/sample/1", "")
+			}
+
+			families := gather()
+			Expect(families[requestsTotalMetric].GetMetric()).To(HaveLen(1))
+			Expect(labelsOf(families[requestsTotalMetric].GetMetric()[0])).To(HaveKeyWithValue("method", "unknown"))
+		})
+
+		It("tracks requests in flight", func() {
+			entered := make(chan struct{})
+			release := make(chan struct{})
+			blocking := http.NewServeMux()
+			blocking.HandleFunc("GET /block", func(w http.ResponseWriter, _ *http.Request) {
+				close(entered)
+				<-release
+				w.WriteHeader(http.StatusOK)
+			})
+
+			// Unblock the handler even when an assertion below fails, so the goroutine does not leak.
+			var releaseOnce sync.Once
+			unblock := func() { releaseOnce.Do(func() { close(release) }) }
+			DeferCleanup(unblock)
+
+			done := make(chan int, 1)
+			go func() {
+				defer GinkgoRecover()
+				done <- serve(instrument(blocking), http.MethodGet, "/block", "")
+			}()
+			Eventually(entered).Should(BeClosed())
+
+			inFlight := func() float64 {
+				return gather()[requestsInFlightMetric].GetMetric()[0].GetGauge().GetValue()
+			}
+			Expect(inFlight()).To(Equal(1.0))
+
+			unblock()
+			Eventually(done).Should(Receive(Equal(http.StatusOK)))
+			Expect(inFlight()).To(Equal(0.0))
+		})
+	})
+
+	Describe("data port routes", func() {
+		var service *VectorDataService
+
+		BeforeEach(func() {
+			service = newTestService(nil)
+		})
+
+		It("leaves kubelet probes out of the request metrics", func() {
+			Expect(serve(service.routes(), http.MethodGet, "/healthz", "")).To(Equal(http.StatusOK))
+			Expect(serve(service.routes(), http.MethodGet, "/readyz", "")).To(Equal(http.StatusOK))
+
+			Expect(series(gather(), requestsTotalMetric)).To(BeEmpty())
+		})
+
+		It("labels flag evaluations with their route pattern", func() {
+			body := `{"context":{"targetingKey":"vector-without-configmap"}}`
+			Expect(serve(service.routes(), http.MethodPost, SingleFlagEndpoint+"raw-flag-key-4711", body)).To(Equal(http.StatusNotFound))
+
+			Expect(series(gather(), requestsTotalMetric)).To(ConsistOf(requestLabels("post", singleFlagRoute, "404")))
+		})
+
+		It("does not expose /metrics and counts it as unmatched", func() {
+			Expect(serve(service.routes(), http.MethodGet, "/metrics", "")).To(Equal(http.StatusNotFound))
+
+			Expect(series(gather(), requestsTotalMetric)).To(ConsistOf(requestLabels("get", unmatchedRoute, "404")))
+		})
 	})
 
 	It("registers Go runtime and process collectors", func() {
@@ -171,8 +195,6 @@ var _ = Describe("Vector Data Service HTTP metrics", func() {
 	})
 
 	It("keeps its metrics out of the global default registry", func() {
-		Expect(serve(service.routes(), http.MethodGet, "/healthz", "")).To(Equal(http.StatusOK))
-
 		defaultFamilies, err := prometheus.DefaultGatherer.Gather()
 		Expect(err).NotTo(HaveOccurred())
 		for _, family := range defaultFamilies {
@@ -230,13 +252,13 @@ var _ = Describe("Vector Data Service metrics listener", func() {
 			return code, err
 		}).WithTimeout(5 * time.Second).Should(Equal(http.StatusOK))
 
-		Eventually(func() (string, error) {
-			_, body, err := get(client, metricsURL)
-			return body, err
-		}).WithTimeout(5 * time.Second).Should(ContainSubstring(requestsTotalMetric + `{code="200",method="get",route="/healthz"}`))
-
 		code, _, err := get(client, dataURL+"/metrics")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(code).To(Equal(http.StatusNotFound))
+
+		Eventually(func() (string, error) {
+			_, body, err := get(client, metricsURL)
+			return body, err
+		}).WithTimeout(5 * time.Second).Should(ContainSubstring(requestsTotalMetric + `{code="404",method="get",route="unmatched"}`))
 	})
 })

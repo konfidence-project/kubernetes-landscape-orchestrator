@@ -93,12 +93,16 @@ type BulkResponse struct {
 
 // Routes sets up the HTTP multiplexer and paths
 func (v *VectorDataService) routes() http.Handler {
+	api := http.NewServeMux()
+	api.HandleFunc("POST /ofrep/v1/evaluate/flags/{key}", v.handleEvaluateSingle)
+	api.HandleFunc("POST /ofrep/v1/evaluate/flags", v.handleEvaluateBulk)
+
 	mux := http.NewServeMux()
+	// Kubelet probes stay out of the request metrics: they would dominate them and say nothing about clients.
 	mux.HandleFunc("GET /healthz", v.handleHealthz)
 	mux.HandleFunc("GET /readyz", v.handleReadyz)
-	mux.HandleFunc("POST /ofrep/v1/evaluate/flags/{key}", v.handleEvaluateSingle)
-	mux.HandleFunc("POST /ofrep/v1/evaluate/flags", v.handleEvaluateBulk)
-	return instrument(mux)
+	mux.Handle("/", instrument(api))
+	return mux
 }
 
 // handleHealthz is a liveness probe: it returns 200 as long as the HTTP server
