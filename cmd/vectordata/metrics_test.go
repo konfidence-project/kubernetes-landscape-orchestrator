@@ -40,8 +40,8 @@ const (
 	requestDurationMetric  = "vector_data_service_http_request_duration_seconds"
 	requestsInFlightMetric = "vector_data_service_http_requests_in_flight"
 	metricsPath            = "/metrics"
+	codeLabel              = "code"
 	unmatchedRoute         = "unmatched"
-	otherMethodLabel       = "other"
 	singleFlagRoute        = "/ofrep/v1/evaluate/flags/{key}"
 )
 
@@ -141,7 +141,7 @@ var _ = Describe("Vector Data Service HTTP metrics", func() {
 		family := families[requestsTotalMetric]
 		Expect(family.GetType()).To(Equal(dto.MetricType_COUNTER))
 
-		m := findMetric(family, map[string]string{"method": http.MethodGet, "route": "/healthz", "code": "200"})
+		m := findMetric(family, map[string]string{"method": http.MethodGet, "route": "/healthz", codeLabel: "200"})
 		Expect(m).NotTo(BeNil())
 		Expect(labelsOf(m)).To(HaveLen(3))
 		Expect(m.GetCounter().GetValue()).To(Equal(2.0))
@@ -167,7 +167,7 @@ var _ = Describe("Vector Data Service HTTP metrics", func() {
 
 		families := scrape(service.metricsHandler())
 		Expect(families).To(HaveKey(requestsTotalMetric))
-		Expect(findMetric(families[requestsTotalMetric], map[string]string{"method": "POST", "route": singleFlagRoute, "code": "404"})).NotTo(BeNil())
+		Expect(findMetric(families[requestsTotalMetric], map[string]string{"method": "POST", "route": singleFlagRoute, codeLabel: "404"})).NotTo(BeNil())
 		Expect(findMetric(families[requestDurationMetric], map[string]string{"method": "POST", "route": singleFlagRoute})).NotTo(BeNil())
 
 		for _, name := range []string{requestsTotalMetric, requestDurationMetric} {
@@ -182,7 +182,7 @@ var _ = Describe("Vector Data Service HTTP metrics", func() {
 
 		families := scrape(service.metricsHandler())
 		Expect(families).To(HaveKey(requestsTotalMetric))
-		Expect(findMetric(families[requestsTotalMetric], map[string]string{"method": http.MethodGet, "route": unmatchedRoute, "code": "404"})).NotTo(BeNil())
+		Expect(findMetric(families[requestsTotalMetric], map[string]string{"method": http.MethodGet, "route": unmatchedRoute, codeLabel: "404"})).NotTo(BeNil())
 
 		for _, m := range families[requestsTotalMetric].GetMetric() {
 			Expect(labelsOf(m)["route"]).NotTo(ContainSubstring("abc123"))

@@ -19,6 +19,7 @@ const (
 	DefaultMetricsBindAddress              = ":9090"
 	metricsDisabled                        = "0"
 	unmatchedRouteLabel                    = "unmatched"
+	otherMethodLabel                       = "other"
 )
 
 // httpMetrics holds the instruments of one service instance. They live in a
@@ -67,9 +68,20 @@ func (m *httpMetrics) instrument(mux *http.ServeMux) http.Handler {
 		mux.ServeHTTP(rec, r)
 
 		route := routeLabel(mux, r)
-		m.requests.WithLabelValues(r.Method, route, fmt.Sprint(rec.status)).Inc()
-		m.duration.WithLabelValues(r.Method, route).Observe(time.Since(start).Seconds())
+		m.requests.WithLabelValues(methodLabel(r.Method), route, fmt.Sprint(rec.status)).Inc()
+		m.duration.WithLabelValues(methodLabel(r.Method), route).Observe(time.Since(start).Seconds())
 	})
+}
+
+// methodLabel bounds the method label: net/http accepts any RFC 7230 token as
+// a method, so a client could otherwise mint unlimited series.
+func methodLabel(method string) string {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch,
+		http.MethodDelete, http.MethodConnect, http.MethodOptions, http.MethodTrace:
+		return method
+	}
+	return otherMethodLabel
 }
 
 // routeLabel returns the path part of the matched pattern ("GET /x" -> "/x").
