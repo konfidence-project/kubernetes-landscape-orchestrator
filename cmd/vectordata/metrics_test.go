@@ -41,6 +41,8 @@ const (
 	requestsInFlightMetric = "vector_data_service_http_requests_in_flight"
 	metricsPath            = "/metrics"
 	codeLabel              = "code"
+	methodKey              = "method"
+	routeKey               = "route"
 	unmatchedRoute         = "unmatched"
 	singleFlagRoute        = "/ofrep/v1/evaluate/flags/{key}"
 )
@@ -141,7 +143,7 @@ var _ = Describe("Vector Data Service HTTP metrics", func() {
 		family := families[requestsTotalMetric]
 		Expect(family.GetType()).To(Equal(dto.MetricType_COUNTER))
 
-		m := findMetric(family, map[string]string{"method": http.MethodGet, "route": "/healthz", codeLabel: "200"})
+		m := findMetric(family, map[string]string{methodKey: http.MethodGet, routeKey: "/healthz", codeLabel: "200"})
 		Expect(m).NotTo(BeNil())
 		Expect(labelsOf(m)).To(HaveLen(3))
 		Expect(m.GetCounter().GetValue()).To(Equal(2.0))
@@ -155,7 +157,7 @@ var _ = Describe("Vector Data Service HTTP metrics", func() {
 		family := families[requestDurationMetric]
 		Expect(family.GetType()).To(Equal(dto.MetricType_HISTOGRAM))
 
-		m := findMetric(family, map[string]string{"method": http.MethodGet, "route": "/healthz"})
+		m := findMetric(family, map[string]string{methodKey: http.MethodGet, routeKey: "/healthz"})
 		Expect(m).NotTo(BeNil())
 		Expect(labelsOf(m)).To(HaveLen(2))
 		Expect(m.GetHistogram().GetSampleCount()).To(Equal(uint64(1)))
@@ -167,12 +169,12 @@ var _ = Describe("Vector Data Service HTTP metrics", func() {
 
 		families := scrape(service.metricsHandler())
 		Expect(families).To(HaveKey(requestsTotalMetric))
-		Expect(findMetric(families[requestsTotalMetric], map[string]string{"method": "POST", "route": singleFlagRoute, codeLabel: "404"})).NotTo(BeNil())
-		Expect(findMetric(families[requestDurationMetric], map[string]string{"method": "POST", "route": singleFlagRoute})).NotTo(BeNil())
+		Expect(findMetric(families[requestsTotalMetric], map[string]string{methodKey: "POST", routeKey: singleFlagRoute, codeLabel: "404"})).NotTo(BeNil())
+		Expect(findMetric(families[requestDurationMetric], map[string]string{methodKey: "POST", routeKey: singleFlagRoute})).NotTo(BeNil())
 
 		for _, name := range []string{requestsTotalMetric, requestDurationMetric} {
 			for _, m := range families[name].GetMetric() {
-				Expect(labelsOf(m)["route"]).NotTo(ContainSubstring("raw-flag-key-4711"))
+				Expect(labelsOf(m)[routeKey]).NotTo(ContainSubstring("raw-flag-key-4711"))
 			}
 		}
 	})
@@ -182,10 +184,10 @@ var _ = Describe("Vector Data Service HTTP metrics", func() {
 
 		families := scrape(service.metricsHandler())
 		Expect(families).To(HaveKey(requestsTotalMetric))
-		Expect(findMetric(families[requestsTotalMetric], map[string]string{"method": http.MethodGet, "route": unmatchedRoute, codeLabel: "404"})).NotTo(BeNil())
+		Expect(findMetric(families[requestsTotalMetric], map[string]string{methodKey: http.MethodGet, routeKey: unmatchedRoute, codeLabel: "404"})).NotTo(BeNil())
 
 		for _, m := range families[requestsTotalMetric].GetMetric() {
-			Expect(labelsOf(m)["route"]).NotTo(ContainSubstring("abc123"))
+			Expect(labelsOf(m)[routeKey]).NotTo(ContainSubstring("abc123"))
 		}
 	})
 
@@ -196,7 +198,7 @@ var _ = Describe("Vector Data Service HTTP metrics", func() {
 
 		families := scrape(service.metricsHandler())
 		Expect(families[requestsTotalMetric].GetMetric()).To(HaveLen(1))
-		Expect(findMetric(families[requestsTotalMetric], map[string]string{"method": otherMethodLabel})).NotTo(BeNil())
+		Expect(findMetric(families[requestsTotalMetric], map[string]string{methodKey: otherMethodLabel})).NotTo(BeNil())
 		Expect(families[requestDurationMetric].GetMetric()).To(HaveLen(1))
 	})
 
