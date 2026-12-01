@@ -70,7 +70,7 @@ func (p *KubernetesClientProvider) ClientForTarget(
 	ctx context.Context,
 	target *konfidencev1alpha1.DeploymentTarget,
 ) (client.Client, error) {
-	ref, err := kubeconfigSecretRef(target)
+	ref, err := KubeconfigSecretRef(target)
 	if err != nil {
 		return nil, err
 	}
@@ -140,8 +140,8 @@ func restConfigFromSecret(secret *corev1.Secret, ref types.NamespacedName) (*res
 	return config, nil
 }
 
-// kubeconfigSecretRef returns nil for a local target.
-func kubeconfigSecretRef(target *konfidencev1alpha1.DeploymentTarget) (*types.NamespacedName, error) {
+// KubeconfigSecretRef returns nil for a local target and validates remote target parameters.
+func KubeconfigSecretRef(target *konfidencev1alpha1.DeploymentTarget) (*types.NamespacedName, error) {
 	if target == nil {
 		return nil, errors.New("deployment target is required")
 	}

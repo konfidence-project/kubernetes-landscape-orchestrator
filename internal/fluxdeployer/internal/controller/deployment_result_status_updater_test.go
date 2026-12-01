@@ -8,13 +8,31 @@ import (
 	"testing"
 
 	konfidencev1alpha1 "github.com/konfidence-project/konfidence/api/v1alpha1"
+	"github.com/konfidence-project/kubernetes-landscape-orchestrator/internal/deploymenttarget"
 	"github.com/konfidence-project/kubernetes-landscape-orchestrator/pkg/deploymentresult"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
+
+type resultTargetClientProvider struct {
+	client client.Client
+}
+
+func (p resultTargetClientProvider) ClientForTarget(_ context.Context, _ *konfidencev1alpha1.DeploymentTarget) (client.Client, error) {
+	return p.client, nil
+}
+
+type failingServiceListClient struct {
+	client.Client
+}
+
+func (c failingServiceListClient) List(_ context.Context, _ client.ObjectList, _ ...client.ListOption) error {
+	return errors.New("remote service list denied")
+}
 
 const (
 	candidatesResult = "candidates"
@@ -23,7 +41,19 @@ const (
 	validResult      = "valid"
 	dnsPortName      = "dns"
 	artifactName     = "artifact"
+	landscapeNS      = "landscape"
 )
+
+func localReadyTarget(namespace string, artifactType konfidencev1alpha1.ArtifactType) *konfidencev1alpha1.DeploymentTarget {
+	return &konfidencev1alpha1.DeploymentTarget{
+		ObjectMeta: metav1.ObjectMeta{Name: "local", Namespace: namespace},
+		Spec:       konfidencev1alpha1.DeploymentTargetSpec{ArtifactType: artifactType},
+		Status: konfidencev1alpha1.DeploymentTargetStatus{Conditions: []metav1.Condition{{
+			Type:   konfidencev1alpha1.DeploymentTargetReadyCondition,
+			Status: metav1.ConditionTrue,
+		}}},
+	}
+}
 
 func svc(name, ns string, annotations map[string]string, ports ...corev1.ServicePort) corev1.Service {
 	return corev1.Service{
@@ -317,8 +347,15 @@ func TestDeploymentResultStatusUpdater_RejectsAllResultsAndPublishesExposureFail
 	}, tcpPort(apiPortName, 80))
 	validService.Labels = map[string]string{labelArtifactDeployment: artifactName}
 
+	target := localReadyTarget("landscape", deployment.ArtifactType())
+	local := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&service, &validService, target).Build()
+	provider, err := deploymenttarget.NewKubernetesClientProvider(local, local)
+	if err != nil {
+		t.Fatal(err)
+	}
 	updater := &DeploymentResultStatusUpdater{
-		Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(&service, &validService).Build(),
+		Client:         local,
+		ClientProvider: provider,
 	}
 	if err := updater.MutateStatus(context.Background(), deployment); err != nil {
 		t.Fatalf("MutateStatus: %v", err)
@@ -370,8 +407,18 @@ func TestDeploymentResultStatusUpdater_ClearsExposureFailureOnceFixed(t *testing
 		},
 	}
 
+	if err := konfidencev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatalf("add Konfidence scheme: %v", err)
+	}
+	target := localReadyTarget("landscape", deployment.ArtifactType())
+	local := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&service, target).Build()
+	provider, err := deploymenttarget.NewKubernetesClientProvider(local, local)
+	if err != nil {
+		t.Fatal(err)
+	}
 	updater := &DeploymentResultStatusUpdater{
-		Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(&service).Build(),
+		Client:         local,
+		ClientProvider: provider,
 	}
 	if err := updater.MutateStatus(context.Background(), deployment); err != nil {
 		t.Fatalf("MutateStatus: %v", err)
@@ -384,5 +431,79 @@ func TestDeploymentResultStatusUpdater_ClearsExposureFailureOnceFixed(t *testing
 	}
 	if cause := deploymentResultStall(deployment); cause != nil {
 		t.Errorf("stall cause: got %+v, want none", cause)
+	}
+}
+
+func TestDeploymentResultStatusUpdater_DiscoversServicesOnlyOnTarget(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := konfidencev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	deployment := &konfidencev1alpha1.ArtifactDeployment{
+		ObjectMeta: metav1.ObjectMeta{Name: artifactName, Namespace: landscapeNS},
+		Status: konfidencev1alpha1.ArtifactDeploymentStatus{Conditions: []metav1.Condition{
+			{Type: konfidencev1alpha1.ArtifactDeployedCondition, Status: metav1.ConditionTrue},
+		}},
+	}
+	service := svc("remote-service", deployment.Namespace, map[string]string{
+		annotationDeploymentResult: candidatesResult,
+	}, tcpPort(apiPortName, 80))
+	service.Labels = map[string]string{labelArtifactDeployment: artifactName}
+	local := fake.NewClientBuilder().WithScheme(scheme).WithObjects(localReadyTarget(deployment.Namespace, deployment.ArtifactType())).Build()
+	remote := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&service).Build()
+
+	updater := &DeploymentResultStatusUpdater{Client: local, ClientProvider: resultTargetClientProvider{client: remote}}
+	if err := updater.MutateStatus(context.Background(), deployment); err != nil {
+		t.Fatalf("MutateStatus: %v", err)
+	}
+	if len(deployment.Status.DeploymentResults) != 1 {
+		t.Fatalf("DeploymentResults: got %d, want 1 from remote cluster", len(deployment.Status.DeploymentResults))
+	}
+	if spec := serviceSpec(t, deployment.Status.DeploymentResults[0]); spec.K8sName != service.Name {
+		t.Errorf("service name: got %q, want %q", spec.K8sName, service.Name)
+	}
+}
+
+func TestDeploymentResultStatusUpdater_RemoteListFailureWithdrawsResults(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := konfidencev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	deployment := &konfidencev1alpha1.ArtifactDeployment{
+		ObjectMeta: metav1.ObjectMeta{Name: artifactName, Namespace: landscapeNS},
+		Status: konfidencev1alpha1.ArtifactDeploymentStatus{
+			DeploymentResults: []konfidencev1alpha1.DeploymentResult{{Name: candidatesResult}},
+			Conditions: []metav1.Condition{
+				{Type: konfidencev1alpha1.ArtifactFetchedCondition, Status: metav1.ConditionTrue},
+				{Type: konfidencev1alpha1.ArtifactDeployedCondition, Status: metav1.ConditionTrue},
+				{Type: konfidencev1alpha1.AppHealthyCondition, Status: metav1.ConditionTrue},
+				{Type: konfidencev1alpha1.DeploymentResultCreatedCondition, Status: metav1.ConditionTrue},
+				{Type: konfidencev1alpha1.ArtifactDeploymentReadyCondition, Status: metav1.ConditionTrue},
+			},
+		},
+	}
+	local := fake.NewClientBuilder().WithScheme(scheme).WithObjects(localReadyTarget(deployment.Namespace, deployment.ArtifactType())).Build()
+	updater := &DeploymentResultStatusUpdater{
+		Client: local, ClientProvider: resultTargetClientProvider{client: failingServiceListClient{Client: local}},
+	}
+	err := updater.MutateStatus(context.Background(), deployment)
+	if err == nil || !strings.Contains(err.Error(), "remote service list denied") {
+		t.Fatalf("MutateStatus: got %v, want remote list error", err)
+	}
+	if err := (&ReadyConditionStatusUpdater{}).MutateStatus(context.Background(), deployment); err != nil {
+		t.Fatal(err)
+	}
+	if len(deployment.Status.DeploymentResults) != 0 {
+		t.Errorf("DeploymentResults: got %d, want none", len(deployment.Status.DeploymentResults))
+	}
+	for _, conditionType := range []string{konfidencev1alpha1.DeploymentResultCreatedCondition, konfidencev1alpha1.ArtifactDeploymentReadyCondition} {
+		condition := meta.FindStatusCondition(deployment.Status.Conditions, conditionType)
+		if condition == nil || condition.Status != metav1.ConditionFalse || condition.Reason != deploymentResultDiscoveryFailed ||
+			!strings.Contains(condition.Message, "remote service list denied") {
+			t.Errorf("%s: got %#v, want False/%s with remote error", conditionType, condition, deploymentResultDiscoveryFailed)
+		}
 	}
 }
