@@ -38,15 +38,20 @@ func startOperator(cmd *cobra.Command, args []string) error {
 	signalContext, cancel := context.WithCancel(ctrl.SetupSignalHandler())
 	defer cancel()
 
+	clientProvider, err := deploymenttarget.NewKubernetesClientProvider(mgr.GetClient(), mgr.GetAPIReader())
+	if err != nil {
+		return err
+	}
+
 	controllerSetups := map[string]func() error{
 		fluxdeployer.OperatorFlagName: func() error {
-			return fluxdeployer.SetupControllers(mgr, setupLog, excludedNamespaces)
+			return fluxdeployer.SetupControllers(mgr, setupLog, clientProvider, excludedNamespaces)
 		},
 		taskexecution.OperatorFlagName: func() error {
 			return taskexecution.SetupControllers(mgr, setupLog, excludedNamespaces)
 		},
 		activationexecution.OperatorFlagName: func() error {
-			return activationexecution.SetupControllers(mgr, setupLog, excludedNamespaces)
+			return activationexecution.SetupControllers(mgr, setupLog, clientProvider, excludedNamespaces)
 		},
 		vectordata.OperatorFlagName: func() error {
 			return vectordata.SetupControllers(mgr, setupLog, excludedNamespaces)
