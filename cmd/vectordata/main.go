@@ -53,7 +53,7 @@ func main() {
 	if metricsAddr == metricsDisabled {
 		slog.Info("metrics server disabled")
 	} else {
-		servers = append(servers, service.StartMetrics(metricsAddr, errChan))
+		servers = append(servers, StartMetrics(metricsAddr, errChan))
 	}
 
 	select {

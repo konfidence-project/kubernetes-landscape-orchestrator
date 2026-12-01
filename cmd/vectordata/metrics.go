@@ -19,44 +19,48 @@ const (
 	DefaultMetricsBindAddress              = ":9090"
 	metricsDisabled                        = "0"
 
+	// metricsNamespace prefixes every Konfidence metric, so all components share one konfidence_ namespace.
+	metricsNamespace = "konfidence"
+	metricsSubsystem = "vector_data_service"
+
 	// unmatchedRoute labels requests no route matched (404 and 405 from the mux), so clients probing random
 	// paths on the public data port cannot create new series.
 	unmatchedRoute = "unmatched"
 )
 
-// httpMetrics instruments the data port. It owns a dedicated registry so the metrics listener exposes exactly
-// this service's metrics and nothing registered globally by dependencies.
-type httpMetrics struct {
-	registry *prometheus.Registry
-	requests *prometheus.CounterVec
-	duration *prometheus.HistogramVec
-	inFlight prometheus.Gauge
-}
+// metricsRegistry is not the global default registry, so the metrics listener exposes exactly these metrics and
+// nothing that dependencies register globally.
+var metricsRegistry = prometheus.NewRegistry()
 
-func newHTTPMetrics() *httpMetrics {
-	registry := prometheus.NewRegistry()
-	registry.MustRegister(
+var (
+	httpRequestsTotal = promauto.With(metricsRegistry).NewCounterVec(prometheus.CounterOpts{
+		Namespace: metricsNamespace,
+		Subsystem: metricsSubsystem,
+		Name:      "http_requests_total",
+		Help:      "HTTP requests served on the data port, by method, route and status code.",
+	}, []string{"method", "route", "code"})
+
+	httpRequestDuration = promauto.With(metricsRegistry).NewHistogramVec(prometheus.HistogramOpts{
+		Namespace: metricsNamespace,
+		Subsystem: metricsSubsystem,
+		Name:      "http_request_duration_seconds",
+		Help:      "Latency of HTTP requests served on the data port, by method and route.",
+		Buckets:   prometheus.DefBuckets,
+	}, []string{"method", "route"})
+
+	httpRequestsInFlight = promauto.With(metricsRegistry).NewGauge(prometheus.GaugeOpts{
+		Namespace: metricsNamespace,
+		Subsystem: metricsSubsystem,
+		Name:      "http_requests_in_flight",
+		Help:      "HTTP requests currently being served on the data port.",
+	})
+)
+
+func init() {
+	metricsRegistry.MustRegister(
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)
-	factory := promauto.With(registry)
-
-	return &httpMetrics{
-		registry: registry,
-		requests: factory.NewCounterVec(prometheus.CounterOpts{
-			Name: "vector_data_service_http_requests_total",
-			Help: "HTTP requests served on the data port, by method, route and status code.",
-		}, []string{"method", "route", "code"}),
-		duration: factory.NewHistogramVec(prometheus.HistogramOpts{
-			Name:    "vector_data_service_http_request_duration_seconds",
-			Help:    "Latency of HTTP requests served on the data port, by method and route.",
-			Buckets: prometheus.DefBuckets,
-		}, []string{"method", "route"}),
-		inFlight: factory.NewGauge(prometheus.GaugeOpts{
-			Name: "vector_data_service_http_requests_in_flight",
-			Help: "HTTP requests currently being served on the data port.",
-		}),
-	}
 }
 
 // routeHolder carries the matched route from the mux back out to the instrumentation, which reads its labels
@@ -67,7 +71,7 @@ type routeHolderKey struct{}
 
 // instrument wraps mux with request, latency and in-flight metrics. promhttp normalises the method and status
 // code. The route label is the pattern the mux matched, never the raw path, which keeps label values bounded.
-func (m *httpMetrics) instrument(mux *http.ServeMux) http.Handler {
+func instrument(mux *http.ServeMux) http.Handler {
 	routeLabel := promhttp.WithLabelFromCtx("route", func(ctx context.Context) string {
 		if holder, ok := ctx.Value(routeHolderKey{}).(*routeHolder); ok && holder.route != "" {
 			return holder.route
@@ -83,9 +87,9 @@ func (m *httpMetrics) instrument(mux *http.ServeMux) http.Handler {
 		}
 	})
 
-	instrumented := promhttp.InstrumentHandlerInFlight(m.inFlight,
-		promhttp.InstrumentHandlerDuration(m.duration,
-			promhttp.InstrumentHandlerCounter(m.requests, dispatch, routeLabel),
+	instrumented := promhttp.InstrumentHandlerInFlight(httpRequestsInFlight,
+		promhttp.InstrumentHandlerDuration(httpRequestDuration,
+			promhttp.InstrumentHandlerCounter(httpRequestsTotal, dispatch, routeLabel),
 			routeLabel,
 		),
 	)
@@ -106,9 +110,9 @@ func patternPath(pattern string) string {
 
 // StartMetrics serves /metrics on its own listener, so the metrics are never reachable through the
 // client-facing data port.
-func (v *VectorDataService) StartMetrics(addr string, errChan chan<- error) *http.Server {
+func StartMetrics(addr string, errChan chan<- error) *http.Server {
 	mux := http.NewServeMux()
-	mux.Handle("GET /metrics", promhttp.HandlerFor(v.metrics.registry, promhttp.HandlerOpts{}))
+	mux.Handle("GET /metrics", promhttp.HandlerFor(metricsRegistry, promhttp.HandlerOpts{}))
 	server := &http.Server{Addr: addr, Handler: mux}
 
 	go func() {

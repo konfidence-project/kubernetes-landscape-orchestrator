@@ -20,9 +20,9 @@ import (
 )
 
 const (
-	requestsTotalMetric    = "vector_data_service_http_requests_total"
-	requestDurationMetric  = "vector_data_service_http_request_duration_seconds"
-	requestsInFlightMetric = "vector_data_service_http_requests_in_flight"
+	requestsTotalMetric    = "konfidence_vector_data_service_http_requests_total"
+	requestDurationMetric  = "konfidence_vector_data_service_http_request_duration_seconds"
+	requestsInFlightMetric = "konfidence_vector_data_service_http_requests_in_flight"
 	singleFlagRoute        = "/ofrep/v1/evaluate/flags/{key}"
 )
 
@@ -30,9 +30,9 @@ func newTestService(ready func() bool) *VectorDataService {
 	return NewVectorDataService(fake.NewSimpleClientset(), &InMemoryCache{store: make(map[string]string)}, corev1.NamespaceDefault, Port, ready)
 }
 
-func gather(service *VectorDataService) map[string]*dto.MetricFamily {
+func gather() map[string]*dto.MetricFamily {
 	GinkgoHelper()
-	families, err := service.metrics.registry.Gather()
+	families, err := metricsRegistry.Gather()
 	Expect(err).NotTo(HaveOccurred())
 
 	byName := make(map[string]*dto.MetricFamily, len(families))
@@ -79,6 +79,9 @@ var _ = Describe("Vector Data Service HTTP metrics", func() {
 
 	BeforeEach(func() {
 		service = newTestService(nil)
+		// The metrics are process-wide, so every spec starts from empty series.
+		httpRequestsTotal.Reset()
+		httpRequestDuration.Reset()
 	})
 
 	It("does not expose /metrics on the data port", func() {
@@ -89,7 +92,7 @@ var _ = Describe("Vector Data Service HTTP metrics", func() {
 		Expect(serve(service.routes(), http.MethodGet, "/healthz", "")).To(Equal(http.StatusOK))
 		Expect(serve(service.routes(), http.MethodGet, "/healthz", "")).To(Equal(http.StatusOK))
 
-		families := gather(service)
+		families := gather()
 		Expect(series(families, requestsTotalMetric)).To(ConsistOf(
 			requestLabels("get", "/healthz", "200"),
 		))
@@ -105,7 +108,7 @@ var _ = Describe("Vector Data Service HTTP metrics", func() {
 		body := `{"context":{"targetingKey":"vector-without-configmap"}}`
 		Expect(serve(service.routes(), http.MethodPost, SingleFlagEndpoint+"raw-flag-key-4711", body)).To(Equal(http.StatusNotFound))
 
-		Expect(series(gather(service), requestsTotalMetric)).To(ConsistOf(
+		Expect(series(gather(), requestsTotalMetric)).To(ConsistOf(
 			requestLabels("post", singleFlagRoute, "404"),
 		))
 	})
@@ -114,7 +117,7 @@ var _ = Describe("Vector Data Service HTTP metrics", func() {
 		Expect(serve(service.routes(), http.MethodGet, "/does/not/exist/abc123", "")).To(Equal(http.StatusNotFound))
 		Expect(serve(service.routes(), http.MethodGet, "/ofrep/v1/evaluate/flags", "")).To(Equal(http.StatusMethodNotAllowed))
 
-		Expect(series(gather(service), requestsTotalMetric)).To(ConsistOf(
+		Expect(series(gather(), requestsTotalMetric)).To(ConsistOf(
 			requestLabels("get", unmatchedRoute, "404"),
 			requestLabels("get", unmatchedRoute, "405"),
 		))
@@ -125,7 +128,7 @@ var _ = Describe("Vector Data Service HTTP metrics", func() {
 			serve(service.routes(), fmt.Sprintf("X%d", i), "/healthz", "")
 		}
 
-		families := gather(service)
+		families := gather()
 		Expect(families[requestsTotalMetric].GetMetric()).To(HaveLen(1))
 		Expect(labelsOf(families[requestsTotalMetric].GetMetric()[0])).To(HaveKeyWithValue("method", "unknown"))
 	})
@@ -152,7 +155,7 @@ var _ = Describe("Vector Data Service HTTP metrics", func() {
 		Eventually(entered).Should(BeClosed())
 
 		inFlight := func() float64 {
-			return gather(blocking)[requestsInFlightMetric].GetMetric()[0].GetGauge().GetValue()
+			return gather()[requestsInFlightMetric].GetMetric()[0].GetGauge().GetValue()
 		}
 		Expect(inFlight()).To(Equal(1.0))
 
@@ -162,20 +165,18 @@ var _ = Describe("Vector Data Service HTTP metrics", func() {
 	})
 
 	It("registers Go runtime and process collectors", func() {
-		families := gather(service)
+		families := gather()
 		Expect(families).To(HaveKey("go_goroutines"))
 		Expect(families).To(HaveKey("process_start_time_seconds"))
 	})
 
-	It("keeps metrics in a dedicated registry per service", func() {
+	It("keeps its metrics out of the global default registry", func() {
 		Expect(serve(service.routes(), http.MethodGet, "/healthz", "")).To(Equal(http.StatusOK))
-
-		Expect(gather(newTestService(nil))).NotTo(HaveKey(requestsTotalMetric))
 
 		defaultFamilies, err := prometheus.DefaultGatherer.Gather()
 		Expect(err).NotTo(HaveOccurred())
 		for _, family := range defaultFamilies {
-			Expect(family.GetName()).NotTo(HavePrefix("vector_data_service_"))
+			Expect(family.GetName()).NotTo(HavePrefix("konfidence_vector_data_service_"))
 		}
 	})
 })
@@ -214,7 +215,7 @@ var _ = Describe("Vector Data Service metrics listener", func() {
 		dataURL := "http://" + dataAddr
 		metricsURL := "http://" + metricsAddr + "/metrics"
 
-		servers := []*http.Server{service.Start(errChan), service.StartMetrics(metricsAddr, errChan)}
+		servers := []*http.Server{service.Start(errChan), StartMetrics(metricsAddr, errChan)}
 		DeferCleanup(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
