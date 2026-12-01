@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
@@ -48,8 +49,12 @@ func main() {
 	service := NewVectorDataService(k8sClient, cache, namespace, port, func() bool {
 		return configMapInformer.HasSynced()
 	})
-	server := service.Start(errChan)
-	metricsServer := service.StartMetrics(metricsAddr, errChan)
+	servers := []*http.Server{service.Start(errChan)}
+	if metricsAddr == metricsDisabled {
+		slog.Info("metrics server disabled")
+	} else {
+		servers = append(servers, service.StartMetrics(metricsAddr, errChan))
+	}
 
 	select {
 	case <-ctx.Done():
@@ -62,8 +67,10 @@ func main() {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	if err := shutdownServers(shutdownCtx, server, metricsServer); err != nil {
-		slog.Error(fmt.Sprintf("error shutting down server: %v", err))
+	for _, server := range servers {
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			slog.Error("error shutting down server", "addr", server.Addr, "error", err)
+		}
 	}
 
 	slog.Info("Application completely exited.")
@@ -89,8 +96,13 @@ func initServerConfig() (int, string) {
 	}
 
 	slog.Info(fmt.Sprintf("Using port: %d", port))
-	metricsAddr := resolveMetricsBindAddress(metricsFlag, os.Getenv)
-	slog.Info(fmt.Sprintf("Using metrics bind address: %s", metricsAddr))
+
+	metricsAddr := metricsFlag
+	if env := os.Getenv(VectorDataServiceMetricsBindAddressEnv); env != "" {
+		metricsAddr = env
+	}
+	slog.Info("using metrics bind address", "addr", metricsAddr)
+
 	return port, metricsAddr
 }
 
