@@ -38,6 +38,8 @@ spec:
               value: {{ .Release.Namespace | quote }}
             - name: VECTOR_DATA_SERVICE_PORT
               value: {{ .Values.port | quote }}
+            - name: VECTOR_DATA_SERVICE_METRICS_BIND_ADDRESS
+              value: {{ if .Values.metricsPort }}{{ printf ":%d" (int .Values.metricsPort) | quote }}{{ else }}"0"{{ end }}
             {{- with .Values.env }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -45,6 +47,11 @@ spec:
             - name: http
               containerPort: {{ .Values.port }}
               protocol: TCP
+            {{- if .Values.metricsPort }}
+            - name: metrics
+              containerPort: {{ .Values.metricsPort }}
+              protocol: TCP
+            {{- end }}
           livenessProbe:
             httpGet:
               path: /healthz
