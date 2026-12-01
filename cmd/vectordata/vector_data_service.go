@@ -48,14 +48,14 @@ type VectorDataService struct {
 	// considered ready.
 	ready   func() bool
 	sfGroup singleflight.Group // prevent multiple k8s requests
-
+	metrics *httpMetrics
 }
 
 // NewVectorDataService returns an initialized vector-data service instance. The
 // ready callback reports whether the service is ready to serve traffic (e.g. the
 // ConfigMap informer cache has synced); pass nil to always report ready.
 func NewVectorDataService(client kubernetes.Interface, cache Cache, namespace string, port int, ready func() bool) *VectorDataService {
-	return &VectorDataService{Client: client, Cache: cache, Namespace: namespace, Port: port, ready: ready}
+	return &VectorDataService{Client: client, Cache: cache, Namespace: namespace, Port: port, ready: ready, metrics: newHTTPMetrics()}
 }
 
 // --- OFREP API Types ---
@@ -99,7 +99,7 @@ func (v *VectorDataService) routes() http.Handler {
 	mux.HandleFunc("GET /readyz", v.handleReadyz)
 	mux.HandleFunc("POST /ofrep/v1/evaluate/flags/{key}", v.handleEvaluateSingle)
 	mux.HandleFunc("POST /ofrep/v1/evaluate/flags", v.handleEvaluateBulk)
-	return mux
+	return v.metrics.instrument(mux)
 }
 
 // handleHealthz is a liveness probe: it returns 200 as long as the HTTP server

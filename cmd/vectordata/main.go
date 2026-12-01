@@ -23,7 +23,7 @@ const (
 )
 
 func main() {
-	port := initServerPort()
+	port, metricsAddr := initServerConfig()
 	namespace := os.Getenv(VectorDataServiceNamespaceEnv)
 	if namespace == "" {
 		slog.Info(fmt.Sprintf("No namespace configured in environment variable %s, using default namespace", VectorDataServiceNamespaceEnv))
@@ -49,6 +49,7 @@ func main() {
 		return configMapInformer.HasSynced()
 	})
 	server := service.Start(errChan)
+	metricsServer := service.StartMetrics(metricsAddr, errChan)
 
 	select {
 	case <-ctx.Done():
@@ -61,7 +62,7 @@ func main() {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	if err := server.Shutdown(shutdownCtx); err != nil {
+	if err := shutdownServers(shutdownCtx, server, metricsServer); err != nil {
 		slog.Error(fmt.Sprintf("error shutting down server: %v", err))
 	}
 
@@ -73,9 +74,11 @@ func main() {
 	}
 }
 
-func initServerPort() int {
+func initServerConfig() (int, string) {
 	var portFlag int
 	flag.IntVar(&portFlag, "port", DefaultPort, "Server port")
+	var metricsFlag string
+	flag.StringVar(&metricsFlag, "metrics-bind-address", DefaultMetricsBindAddress, `Metrics listener address, "0" disables it`)
 	flag.Parse()
 
 	port := portFlag
@@ -86,7 +89,9 @@ func initServerPort() int {
 	}
 
 	slog.Info(fmt.Sprintf("Using port: %d", port))
-	return port
+	metricsAddr := resolveMetricsBindAddress(metricsFlag, os.Getenv)
+	slog.Info(fmt.Sprintf("Using metrics bind address: %s", metricsAddr))
+	return port, metricsAddr
 }
 
 func getK8sConfig() *rest.Config {
