@@ -3,18 +3,12 @@ package activationexecution
 import (
 	"github.com/go-logr/logr"
 	internalcontroller "github.com/konfidence-project/kubernetes-landscape-orchestrator/internal/activationexecution/internal/controller"
-	"github.com/konfidence-project/kubernetes-landscape-orchestrator/internal/deploymenttarget"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 )
 
 const OperatorFlagName = "ActivationExecution"
 
-func SetupControllers(mgr manager.Manager, logger logr.Logger) error {
-	clientProvider, err := deploymenttarget.NewKubernetesClientProvider(mgr.GetClient(), mgr.GetAPIReader())
-	if err != nil {
-		logger.Error(err, "unable to create deployment target client provider", "controller", "ActivationTaskExecution")
-		return err
-	}
+func SetupControllers(mgr manager.Manager, logger logr.Logger, clientProvider internalcontroller.RuntimeClientProvider) error {
 	if err := (&internalcontroller.ActivationTaskExecutionReconciler{
 		Client:         mgr.GetClient(),
 		Scheme:         mgr.GetScheme(),

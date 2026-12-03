@@ -16,6 +16,7 @@ import (
 	konfidencev1alpha1 "github.com/konfidence-project/konfidence/api/v1alpha1"
 	"github.com/konfidence-project/konfidence/pkg/deployer/deploymenttarget"
 	"github.com/konfidence-project/kubernetes-landscape-orchestrator/internal"
+	targetclients "github.com/konfidence-project/kubernetes-landscape-orchestrator/internal/deploymenttarget"
 	controllermocks "github.com/konfidence-project/kubernetes-landscape-orchestrator/internal/fluxdeployer/internal/controller/mocks"
 	fluxmocks "github.com/konfidence-project/kubernetes-landscape-orchestrator/internal/fluxdeployer/internal/fluxcd/mocks"
 	corev1 "k8s.io/api/core/v1"
@@ -322,11 +323,13 @@ var _ = Describe("Stalled condition on ArtifactDeployments", func() {
 		}
 		cl := newClient(d, duplicate("web-a"), duplicate("web-b"))
 		r := helmReconciler(cl)
-		r.DeploymentResultStatusUpdater = &DeploymentResultStatusUpdater{Client: cl}
+		provider, err := targetclients.NewKubernetesClientProvider(cl, cl)
+		Expect(err).NotTo(HaveOccurred())
+		r.DeploymentResultStatusUpdater = &DeploymentResultStatusUpdater{Client: cl, ClientProvider: provider}
 		r.ReadyConditionStatusUpdater = &ReadyConditionStatusUpdater{}
 
 		key := client.ObjectKeyFromObject(d)
-		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+		_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
 
 		got := &konfidencev1alpha1.ArtifactDeployment{}
@@ -384,10 +387,12 @@ var _ = Describe("Stalled condition on ArtifactDeployments", func() {
 		}
 		cl := newClient(d)
 		r := kustomizeReconciler(cl)
-		r.DeploymentResultStatusUpdater = &DeploymentResultStatusUpdater{Client: cl}
+		provider, err := targetclients.NewKubernetesClientProvider(cl, cl)
+		Expect(err).NotTo(HaveOccurred())
+		r.DeploymentResultStatusUpdater = &DeploymentResultStatusUpdater{Client: cl, ClientProvider: provider}
 
 		key := client.ObjectKeyFromObject(d)
-		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+		_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
 
 		got := &konfidencev1alpha1.ArtifactDeployment{}

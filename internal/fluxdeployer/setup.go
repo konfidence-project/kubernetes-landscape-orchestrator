@@ -2,6 +2,7 @@ package fluxdeployer
 
 import (
 	"github.com/go-logr/logr"
+	"github.com/konfidence-project/kubernetes-landscape-orchestrator/internal/deploymenttarget"
 	internalcontroller "github.com/konfidence-project/kubernetes-landscape-orchestrator/internal/fluxdeployer/internal/controller"
 	"github.com/konfidence-project/kubernetes-landscape-orchestrator/internal/fluxdeployer/internal/fluxcd/reconciler"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
@@ -9,13 +10,13 @@ import (
 
 const OperatorFlagName = "FluxDeployer"
 
-func SetupControllers(mgr manager.Manager, logger logr.Logger) error {
+func SetupControllers(mgr manager.Manager, logger logr.Logger, clientProvider *deploymenttarget.KubernetesClientProvider) error {
 	configProvider := &internalcontroller.ConfigProvider{Client: mgr.GetClient()}
 
 	if err := (&internalcontroller.HelmArtifactDeploymentReconciler{
 		Client:                        mgr.GetClient(),
 		ReadyConditionStatusUpdater:   &internalcontroller.ReadyConditionStatusUpdater{},
-		DeploymentResultStatusUpdater: &internalcontroller.DeploymentResultStatusUpdater{Client: mgr.GetClient()},
+		DeploymentResultStatusUpdater: &internalcontroller.DeploymentResultStatusUpdater{Client: mgr.GetClient(), ClientProvider: clientProvider},
 		HelmRepositoryReconciler: &reconciler.HelmRepositoryReconciler{
 			Client:         mgr.GetClient(),
 			Scheme:         mgr.GetScheme(),
@@ -35,7 +36,7 @@ func SetupControllers(mgr manager.Manager, logger logr.Logger) error {
 	if err := (&internalcontroller.KustomizeArtifactDeploymentReconciler{
 		Client:                        mgr.GetClient(),
 		ReadyConditionStatusUpdater:   &internalcontroller.ReadyConditionStatusUpdater{},
-		DeploymentResultStatusUpdater: &internalcontroller.DeploymentResultStatusUpdater{Client: mgr.GetClient()},
+		DeploymentResultStatusUpdater: &internalcontroller.DeploymentResultStatusUpdater{Client: mgr.GetClient(), ClientProvider: clientProvider},
 		OCIRepositoryReconciler: &reconciler.OCIRepositoryReconciler{
 			Client:         mgr.GetClient(),
 			Scheme:         mgr.GetScheme(),

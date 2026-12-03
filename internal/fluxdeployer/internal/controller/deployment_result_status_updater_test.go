@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	konfidencev1alpha1 "github.com/konfidence-project/konfidence/api/v1alpha1"
+	"github.com/konfidence-project/kubernetes-landscape-orchestrator/internal/deploymenttarget"
 	"github.com/konfidence-project/kubernetes-landscape-orchestrator/pkg/deploymentresult"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -24,6 +25,17 @@ const (
 	dnsPortName      = "dns"
 	artifactName     = "artifact"
 )
+
+func localReadyTarget(namespace string, artifactType konfidencev1alpha1.ArtifactType) *konfidencev1alpha1.DeploymentTarget {
+	return &konfidencev1alpha1.DeploymentTarget{
+		ObjectMeta: metav1.ObjectMeta{Name: "local", Namespace: namespace},
+		Spec:       konfidencev1alpha1.DeploymentTargetSpec{ArtifactType: artifactType},
+		Status: konfidencev1alpha1.DeploymentTargetStatus{Conditions: []metav1.Condition{{
+			Type:   konfidencev1alpha1.DeploymentTargetReadyCondition,
+			Status: metav1.ConditionTrue,
+		}}},
+	}
+}
 
 func svc(name, ns string, annotations map[string]string, ports ...corev1.ServicePort) corev1.Service {
 	return corev1.Service{
@@ -317,8 +329,15 @@ func TestDeploymentResultStatusUpdater_RejectsAllResultsAndPublishesExposureFail
 	}, tcpPort(apiPortName, 80))
 	validService.Labels = map[string]string{labelArtifactDeployment: artifactName}
 
+	target := localReadyTarget("landscape", deployment.ArtifactType())
+	local := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&service, &validService, target).Build()
+	provider, err := deploymenttarget.NewKubernetesClientProvider(local, local)
+	if err != nil {
+		t.Fatal(err)
+	}
 	updater := &DeploymentResultStatusUpdater{
-		Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(&service, &validService).Build(),
+		Client:         local,
+		ClientProvider: provider,
 	}
 	if err := updater.MutateStatus(context.Background(), deployment); err != nil {
 		t.Fatalf("MutateStatus: %v", err)
@@ -370,8 +389,18 @@ func TestDeploymentResultStatusUpdater_ClearsExposureFailureOnceFixed(t *testing
 		},
 	}
 
+	if err := konfidencev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatalf("add Konfidence scheme: %v", err)
+	}
+	target := localReadyTarget("landscape", deployment.ArtifactType())
+	local := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&service, target).Build()
+	provider, err := deploymenttarget.NewKubernetesClientProvider(local, local)
+	if err != nil {
+		t.Fatal(err)
+	}
 	updater := &DeploymentResultStatusUpdater{
-		Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(&service).Build(),
+		Client:         local,
+		ClientProvider: provider,
 	}
 	if err := updater.MutateStatus(context.Background(), deployment); err != nil {
 		t.Fatalf("MutateStatus: %v", err)
