@@ -10,13 +10,18 @@ import (
 	"github.com/konfidence-project/kubernetes-landscape-orchestrator/internal/deploymenttarget"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/clientcmd"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
@@ -36,6 +41,7 @@ var _ = Describe("ActivationTaskExecution Controller", func() {
 		VectorDeployment        = "vector-deployment-001"
 		compA                   = "comp-a"
 		compB                   = "comp-b"
+		helmArtifactType        = "helm.konfidence.cloud"
 		timeout                 = time.Second * 10
 		interval                = time.Millisecond * 250
 	)
@@ -49,6 +55,7 @@ var _ = Describe("ActivationTaskExecution Controller", func() {
 		testutil.CleanupStages(k8sClient)
 		testutil.CleanupStageVersions(k8sClient)
 		testutil.CleanupDeploymentTargets(k8sClient)
+		Expect(k8sClient.DeleteAllOf(context.Background(), &konfidencev1alpha1.ArtifactDeployment{}, client.InNamespace(Namespace))).To(Succeed())
 	}
 
 	BeforeEach(cleanup)
@@ -77,10 +84,122 @@ var _ = Describe("ActivationTaskExecution Controller", func() {
 			g.Expect(k8sClient.Get(ctx, key, vd)).To(Succeed())
 		}, timeout, interval).Should(Succeed())
 		vd.Status.DeploymentResults = results
+		vd.Status.ArtifactTypes = []konfidencev1alpha1.ArtifactType{helmArtifactType}
+		vd.Status.ResultingArtifactDeployments = make(map[string]konfidencev1alpha1.LocalArtifactDeploymentReference)
+		for component := range results {
+			artifact := &konfidencev1alpha1.ArtifactDeployment{
+				ObjectMeta: metav1.ObjectMeta{Name: name + "-" + component, Namespace: Namespace},
+				Spec: konfidencev1alpha1.ArtifactDeploymentSpec{
+					ArtifactType: helmArtifactType, TaskManifests: []konfidencev1alpha1.TaskManifest{},
+				},
+			}
+			Expect(k8sClient.Create(ctx, artifact)).To(Succeed())
+			vd.Status.ResultingArtifactDeployments[component] = konfidencev1alpha1.LocalArtifactDeploymentReference{Name: artifact.Name}
+		}
 		testutil.UpdateVectorDeploymentStatus(ctx, k8sClient, vd)
 	}
 
 	Context("When reconciling a gateway-route activation", func() {
+		DescribeTable("routes each artifact type to its target client", func(remoteHelm, remoteKustomize bool) {
+			const remoteContext = "remote"
+			ctx := context.Background()
+			artifactTypes := []konfidencev1alpha1.ArtifactType{helmArtifactType, "kustomize.konfidence.cloud"}
+			vd := &konfidencev1alpha1.VectorDeployment{
+				ObjectMeta: metav1.ObjectMeta{Name: VectorDeployment, Namespace: Namespace},
+				Status: konfidencev1alpha1.VectorDeploymentStatus{
+					ArtifactTypes:                artifactTypes,
+					DeploymentResults:            map[string]konfidencev1alpha1.ComponentDeploymentResults{},
+					ResultingArtifactDeployments: map[string]konfidencev1alpha1.LocalArtifactDeploymentReference{},
+				},
+			}
+			va := &konfidencev1alpha1.VectorActivation{
+				ObjectMeta: metav1.ObjectMeta{Name: "activation", Namespace: Namespace},
+				Spec: konfidencev1alpha1.VectorActivationSpec{
+					Stage: Stage, VectorDeployment: VectorDeployment, ArtifactTypes: artifactTypes,
+				},
+			}
+			execution := &konfidencev1alpha1.ActivationTaskExecution{
+				ObjectMeta: metav1.ObjectMeta{Name: ActivationTaskExecution, Namespace: Namespace},
+				Spec:       konfidencev1alpha1.ActivationTaskExecutionSpec{VectorActivation: va.Name},
+			}
+			objects := make([]client.Object, 0, 10)
+			objects = append(objects, vd, va, execution,
+				&konfidencev1alpha1.Stage{ObjectMeta: metav1.ObjectMeta{Name: Stage, Namespace: Namespace}})
+			kubeconfig, err := clientcmd.Write(clientcmdapi.Config{
+				Clusters: map[string]*clientcmdapi.Cluster{remoteContext: {
+					Server: cfg.Host, CertificateAuthorityData: cfg.CAData,
+				}},
+				AuthInfos: map[string]*clientcmdapi.AuthInfo{remoteContext: {
+					ClientCertificateData: cfg.CertData, ClientKeyData: cfg.KeyData,
+				}},
+				Contexts:       map[string]*clientcmdapi.Context{remoteContext: {Cluster: remoteContext, AuthInfo: remoteContext}},
+				CurrentContext: remoteContext,
+			})
+			Expect(err).NotTo(HaveOccurred())
+			objects = append(objects, &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "remote-kubeconfig", Namespace: Namespace},
+				Data:       map[string][]byte{"value": kubeconfig},
+			})
+			for i, artifactType := range artifactTypes {
+				target := &konfidencev1alpha1.DeploymentTarget{
+					ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("target-%d", i), Namespace: Namespace},
+					Spec:       konfidencev1alpha1.DeploymentTargetSpec{ArtifactType: artifactType},
+				}
+				if []bool{remoteHelm, remoteKustomize}[i] {
+					target.Spec.Parameters = &konfidencev1alpha1.Parameters{Kind: "Secret", Name: "remote-kubeconfig"}
+				}
+				meta.SetStatusCondition(&target.Status.Conditions, metav1.Condition{
+					Type: konfidencev1alpha1.DeploymentTargetReadyCondition, Status: metav1.ConditionTrue, Reason: "Accepted",
+				})
+				objects = append(objects, target)
+			}
+			// Two components share the first type: artifactTypes is not a per-component mapping.
+			for i, component := range []string{compA, compB, "comp-c"} {
+				artifact := &konfidencev1alpha1.ArtifactDeployment{
+					ObjectMeta: metav1.ObjectMeta{Name: "artifact-" + component, Namespace: Namespace},
+					Spec:       konfidencev1alpha1.ArtifactDeploymentSpec{ArtifactType: artifactTypes[i%2]},
+				}
+				objects = append(objects, artifact)
+				vd.Status.ResultingArtifactDeployments[component] = konfidencev1alpha1.LocalArtifactDeploymentReference{Name: artifact.Name}
+				vd.Status.DeploymentResults[component] = konfidencev1alpha1.ComponentDeploymentResults{
+					deploymentResult(component, "service-"+component, ServicePort1, "http"),
+				}
+			}
+			local := fake.NewClientBuilder().WithScheme(reconcileScheme).WithObjects(objects...).
+				WithStatusSubresource(execution).Build()
+			provider, err := deploymenttarget.NewKubernetesClientProvider(local, local)
+			Expect(err).NotTo(HaveOccurred())
+			reconciler := &ActivationTaskExecutionReconciler{
+				Client: local, Scheme: reconcileScheme, Recorder: events.NewFakeRecorder(10), ClientProvider: provider,
+			}
+			key := types.NamespacedName{Name: execution.Name, Namespace: Namespace}
+			_, err = reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+			for remote, targetClient := range map[bool]client.Client{false: local, true: k8sClient} {
+				var expected []string
+				for i, component := range []string{compA, compB, "comp-c"} {
+					if []bool{remoteHelm, remoteKustomize}[i%2] == remote {
+						expected = append(expected, component)
+					}
+				}
+				route := &gwapiv1.HTTPRoute{}
+				err := targetClient.Get(ctx, types.NamespacedName{Name: StageRouteName(Stage), Namespace: Namespace}, route)
+				if len(expected) == 0 {
+					Expect(k8serrors.IsNotFound(err)).To(BeTrue())
+					continue
+				}
+				Expect(err).NotTo(HaveOccurred())
+				Expect(route.Spec.Rules).To(HaveLen(len(expected)))
+				for i, component := range expected {
+					verifyRule(route.Spec.Rules[i], va.Spec.Stage, component, "service-"+component, ServicePort1, vd.Name)
+				}
+			}
+		},
+			Entry("separate local and remote targets", false, true),
+			Entry("two types sharing the local client", false, false),
+			Entry("two types sharing a remote kubeconfig Secret", true, true),
+		)
+
 		It("preserves stage routing when a result breaches the selected-port contract", func() {
 			ctx := context.Background()
 			testutil.CreateStage(ctx, k8sClient, Stage, Namespace)
@@ -145,14 +264,8 @@ var _ = Describe("ActivationTaskExecution Controller", func() {
 			otherType := deploymentResult("other-type", "other-type", ServicePort1, "http")
 			otherType.Type = "other"
 
-			vectorDeployment := &konfidencev1alpha1.VectorDeployment{}
-			vectorDeployment.Name = VectorDeployment
-			vectorDeployment.Status.DeploymentResults = map[string]konfidencev1alpha1.ComponentDeploymentResults{
-				compA: {exposed, unexposed, optedOut},
-				compB: {otherType},
-			}
-
-			rules, err := buildRouteRules(Stage, vectorDeployment)
+			rules, err := buildRouteRules(Stage, VectorDeployment,
+				konfidencev1alpha1.ComponentDeploymentResults{exposed, unexposed, optedOut, otherType})
 
 			Expect(err).NotTo(HaveOccurred())
 			Expect(rules).To(HaveLen(1))
@@ -162,12 +275,8 @@ var _ = Describe("ActivationTaskExecution Controller", func() {
 		DescribeTable("rejects contract breaches without returning partial rules", func(raw, message string) {
 			broken := deploymentResult("broken", "broken", ServicePort2, "http")
 			broken.Spec.Raw = []byte(raw)
-			vd := &konfidencev1alpha1.VectorDeployment{}
-			vd.Status.DeploymentResults = map[string]konfidencev1alpha1.ComponentDeploymentResults{
-				compA: {deploymentResult(ServiceName1, ServiceName1, ServicePort1, "http"), broken},
-			}
-
-			rules, err := buildRouteRules(Stage, vd)
+			rules, err := buildRouteRules(Stage, VectorDeployment,
+				konfidencev1alpha1.ComponentDeploymentResults{deploymentResult(ServiceName1, ServiceName1, ServicePort1, "http"), broken})
 
 			Expect(err).To(MatchError(And(ContainSubstring("broken"), ContainSubstring(message))))
 			Expect(rules).To(BeNil())

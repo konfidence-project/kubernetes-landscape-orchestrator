@@ -10,6 +10,7 @@ import (
 
 	konfidencev1alpha1 "github.com/konfidence-project/konfidence/api/v1alpha1"
 	pkgctrl "github.com/konfidence-project/konfidence/pkg/controller"
+	targethelpers "github.com/konfidence-project/konfidence/pkg/deployer/deploymenttarget"
 	"github.com/konfidence-project/kubernetes-landscape-orchestrator/pkg/deploymentresult"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -31,6 +32,7 @@ const ActivationTaskExecutionControllerName = "kubernetes-activation-task-execut
 
 type RuntimeClientProvider interface {
 	ClientForReadyTarget(ctx context.Context, namespace string, artifactType konfidencev1alpha1.ArtifactType) (client.Client, error)
+	ClientForTarget(ctx context.Context, target *konfidencev1alpha1.DeploymentTarget) (client.Client, error)
 }
 
 // ActivationTaskExecutionReconciler manages a stage's HTTPRoute on the configured Gateway.
@@ -49,7 +51,6 @@ type ActivationTaskExecutionReconciler struct {
 // TODO(konfidence-project/konfidence#391, ADR-0036): move this configuration onto the DeploymentTarget once it carries
 // per-landscape routing parameters. The current registration-blob location is interim.
 type gatewayRouteConfig struct {
-	ArtifactType konfidencev1alpha1.ArtifactType `json:"artifactType,omitempty"`
 	// GatewayName is the Gateway the HTTPRoutes attach to; defaults to konfidence-router.
 	GatewayName string `json:"gatewayName,omitempty"`
 	// GatewayNamespace is the Gateway namespace; defaults to the landscape namespace.
@@ -74,6 +75,7 @@ type gatewayRouteConfig struct {
 // +kubebuilder:rbac:groups=konfidence.cloud,resources=stages,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=konfidence.cloud,resources=stageversions,verbs=get;list;watch
 // +kubebuilder:rbac:groups=konfidence.cloud,resources=deploymenttargets,verbs=get;list;watch
+// +kubebuilder:rbac:groups=konfidence.cloud,resources=artifactdeployments,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
 // +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases/status,verbs=get;update;patch
@@ -151,47 +153,69 @@ func (r *ActivationTaskExecutionReconciler) reconcileActivationTaskExecution(
 		return ctrl.Result{}, fmt.Errorf("failed to get VectorDeployment %s: %w", vectorActivation.Spec.VectorDeployment, err)
 	}
 
-	rules, err := buildRouteRules(vectorActivation.Spec.Stage, vectorDeployment)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-
-	targetClient, err := r.ClientProvider.ClientForReadyTarget(ctx, req.Namespace, config.ArtifactType)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-
-	if len(rules) == 0 {
-		route := &gwapiv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{
-			Name:      StageRouteName(vectorActivation.Spec.Stage),
-			Namespace: req.Namespace,
-		}}
-		if err := client.IgnoreNotFound(targetClient.Delete(ctx, route)); err != nil {
-			return ctrl.Result{}, fmt.Errorf("delete HTTPRoute for stage %s: %w", vectorActivation.Spec.Stage, err)
-		}
-		log.Info("no routable deployment results, removed route", "stage", vectorActivation.Spec.Stage)
-		r.markSucceeded(activationTaskExecution)
-		return ctrl.Result{}, nil
-	}
-
-	// Add the Stage finalizer before creating the route.
-	if err := r.ensureStageFinalizer(ctx, req.Namespace, vectorActivation.Spec.Stage); err != nil {
-		return ctrl.Result{}, err
-	}
-
-	if config.provisionsGateway {
-		state, err := ensureRouterGateway(ctx, targetClient, req.Namespace, config.GatewayClassName,
-			activationTaskExecution.CreationTimestamp.Time, time.Now())
+	// TODO: Handle upgrades: older activations lack artifactTypes, and new activations can copy an empty
+	// list from an already-ready VectorDeployment before its status is populated. Existing activations
+	// are not backfilled, so an empty list does not necessarily mean an artifact-free vector.
+	clientsByType := make(map[konfidencev1alpha1.ArtifactType]client.Client)
+	for _, artifactType := range vectorActivation.Spec.ArtifactTypes {
+		target, err := targethelpers.FindReady(ctx, r.Client, req.Namespace, artifactType)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		if state.phase != routerGatewayReady {
-			return r.reportRouterGateway(activationTaskExecution, state), nil
+		targetClient, err := r.ClientProvider.ClientForTarget(ctx, target)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		clientsByType[artifactType] = targetClient
+	}
+
+	resultsByClient := make(map[client.Client]konfidencev1alpha1.ComponentDeploymentResults)
+	for component, results := range vectorDeployment.Status.DeploymentResults {
+		artifact := &konfidencev1alpha1.ArtifactDeployment{}
+		ref := vectorDeployment.Status.ResultingArtifactDeployments[component]
+		if err := r.Get(ctx, types.NamespacedName{Namespace: req.Namespace, Name: ref.Name}, artifact); err != nil {
+			return ctrl.Result{}, fmt.Errorf("get ArtifactDeployment for component %s: %w", component, err)
+		}
+		if targetClient, ok := clientsByType[artifact.Spec.ArtifactType]; ok {
+			resultsByClient[targetClient] = append(resultsByClient[targetClient], results...)
 		}
 	}
 
-	if err := r.applyStageRoute(ctx, targetClient, req.Namespace, vectorActivation.Spec.Stage, config, rules); err != nil {
-		return ctrl.Result{}, err
+	for targetClient, results := range resultsByClient {
+		rules, err := buildRouteRules(vectorActivation.Spec.Stage, vectorDeployment.Name, results)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if len(rules) == 0 {
+			route := &gwapiv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{
+				Name:      StageRouteName(vectorActivation.Spec.Stage),
+				Namespace: req.Namespace,
+			}}
+			if err := client.IgnoreNotFound(targetClient.Delete(ctx, route)); err != nil {
+				return ctrl.Result{}, fmt.Errorf("delete HTTPRoute for stage %s: %w", vectorActivation.Spec.Stage, err)
+			}
+			log.Info("no routable deployment results, removed route", "stage", vectorActivation.Spec.Stage)
+		} else {
+			// Add the Stage finalizer before creating the route.
+			if err := r.ensureStageFinalizer(ctx, req.Namespace, vectorActivation.Spec.Stage); err != nil {
+				return ctrl.Result{}, err
+			}
+
+			if config.provisionsGateway {
+				state, err := ensureRouterGateway(ctx, targetClient, req.Namespace, config.GatewayClassName,
+					activationTaskExecution.CreationTimestamp.Time, time.Now())
+				if err != nil {
+					return ctrl.Result{}, err
+				}
+				if state.phase != routerGatewayReady {
+					return r.reportRouterGateway(activationTaskExecution, state), nil
+				}
+			}
+
+			if err := r.applyStageRoute(ctx, targetClient, req.Namespace, vectorActivation.Spec.Stage, config, rules); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
 	}
 
 	r.Recorder.Eventf(activationTaskExecution, nil, corev1.EventTypeNormal, "RouteApplied", "RouteApplied",
@@ -296,7 +320,7 @@ func (r *ActivationTaskExecutionReconciler) applyStageRoute(
 // the result's Service. Selection is header-only and therefore authoritative: the admin edge sets x-konfidence-service
 // (e.g. derived from the request path). Gateway API ranks path above headers and cannot match a missing header, so a
 // path match here could never be overridden by the service header.
-func buildRouteRules(stage string, vectorDeployment *konfidencev1alpha1.VectorDeployment) ([]gwapiv1.HTTPRouteRule, error) {
+func buildRouteRules(stage, vectorDeploymentName string, results konfidencev1alpha1.ComponentDeploymentResults) ([]gwapiv1.HTTPRouteRule, error) {
 	type routeTarget struct {
 		name    string
 		service string
@@ -304,33 +328,31 @@ func buildRouteRules(stage string, vectorDeployment *konfidencev1alpha1.VectorDe
 	}
 	var targets []routeTarget
 
-	for _, deploymentResults := range vectorDeployment.Status.DeploymentResults {
-		for _, result := range deploymentResults {
-			if result.Type != deploymentresult.TypeHTTPK8sService {
-				continue
-			}
-			var spec deploymentresult.ServiceSpec
-			if err := json.Unmarshal(result.Spec.Raw, &spec); err != nil {
-				return nil, fmt.Errorf("decode ServiceSpec for deployment result %q: %w", result.Name, err)
-			}
-			if spec.IngressExposedPortName == "" {
-				continue
-			}
-			var selectedPort *corev1.ServicePort
-			for portIndex := range spec.ServicePorts {
-				if spec.ServicePorts[portIndex].Name == spec.IngressExposedPortName {
-					selectedPort = &spec.ServicePorts[portIndex]
-					break
-				}
-			}
-			if selectedPort == nil || selectedPort.Protocol != corev1.ProtocolTCP {
-				return nil, fmt.Errorf(
-					"deployment result %q references Service port %q, but the port is missing or not TCP; set Service annotation %q to the name of a TCP port",
-					result.Name, spec.IngressExposedPortName, annotationExposedPortName,
-				)
-			}
-			targets = append(targets, routeTarget{name: result.Name, service: spec.K8sName, port: selectedPort.Port})
+	for _, result := range results {
+		if result.Type != deploymentresult.TypeHTTPK8sService {
+			continue
 		}
+		var spec deploymentresult.ServiceSpec
+		if err := json.Unmarshal(result.Spec.Raw, &spec); err != nil {
+			return nil, fmt.Errorf("decode ServiceSpec for deployment result %q: %w", result.Name, err)
+		}
+		if spec.IngressExposedPortName == "" {
+			continue
+		}
+		var selectedPort *corev1.ServicePort
+		for portIndex := range spec.ServicePorts {
+			if spec.ServicePorts[portIndex].Name == spec.IngressExposedPortName {
+				selectedPort = &spec.ServicePorts[portIndex]
+				break
+			}
+		}
+		if selectedPort == nil || selectedPort.Protocol != corev1.ProtocolTCP {
+			return nil, fmt.Errorf(
+				"deployment result %q references Service port %q, but the port is missing or not TCP; set Service annotation %q to the name of a TCP port",
+				result.Name, spec.IngressExposedPortName, annotationExposedPortName,
+			)
+		}
+		targets = append(targets, routeTarget{name: result.Name, service: spec.K8sName, port: selectedPort.Port})
 	}
 
 	sort.Slice(targets, func(i, j int) bool { return targets[i].name < targets[j].name })
@@ -351,7 +373,7 @@ func buildRouteRules(stage string, vectorDeployment *konfidencev1alpha1.VectorDe
 				RequestHeaderModifier: &gwapiv1.HTTPHeaderFilter{
 					// Overwrite (not append) the routing key so a client-supplied value cannot be
 					// spoofed; strip the match-only headers so they do not leak to the backend.
-					Set:    []gwapiv1.HTTPHeader{{Name: headerRoutingKey, Value: vectorDeployment.Name}},
+					Set:    []gwapiv1.HTTPHeader{{Name: headerRoutingKey, Value: vectorDeploymentName}},
 					Remove: []string{headerStage, headerService},
 				},
 			}},
