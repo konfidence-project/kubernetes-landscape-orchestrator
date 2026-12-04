@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
@@ -23,7 +24,7 @@ const (
 )
 
 func main() {
-	port := initServerPort()
+	port, metricsAddr := initServerConfig()
 	namespace := os.Getenv(VectorDataServiceNamespaceEnv)
 	if namespace == "" {
 		slog.Info(fmt.Sprintf("No namespace configured in environment variable %s, using default namespace", VectorDataServiceNamespaceEnv))
@@ -48,7 +49,12 @@ func main() {
 	service := NewVectorDataService(k8sClient, cache, namespace, port, func() bool {
 		return configMapInformer.HasSynced()
 	})
-	server := service.Start(errChan)
+	servers := []*http.Server{service.Start(errChan)}
+	if metricsAddr == metricsDisabled {
+		slog.Info("metrics server disabled")
+	} else {
+		servers = append(servers, StartMetrics(metricsAddr, errChan))
+	}
 
 	select {
 	case <-ctx.Done():
@@ -61,8 +67,10 @@ func main() {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	if err := server.Shutdown(shutdownCtx); err != nil {
-		slog.Error(fmt.Sprintf("error shutting down server: %v", err))
+	for _, server := range servers {
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			slog.Error("error shutting down server", "addr", server.Addr, "error", err)
+		}
 	}
 
 	slog.Info("Application completely exited.")
@@ -73,9 +81,11 @@ func main() {
 	}
 }
 
-func initServerPort() int {
+func initServerConfig() (int, string) {
 	var portFlag int
 	flag.IntVar(&portFlag, "port", DefaultPort, "Server port")
+	var metricsFlag string
+	flag.StringVar(&metricsFlag, "metrics-bind-address", DefaultMetricsBindAddress, `Metrics listener address, "0" disables it`)
 	flag.Parse()
 
 	port := portFlag
@@ -86,7 +96,14 @@ func initServerPort() int {
 	}
 
 	slog.Info(fmt.Sprintf("Using port: %d", port))
-	return port
+
+	metricsAddr := metricsFlag
+	if env := os.Getenv(VectorDataServiceMetricsBindAddressEnv); env != "" {
+		metricsAddr = env
+	}
+	slog.Info("using metrics bind address", "addr", metricsAddr)
+
+	return port, metricsAddr
 }
 
 func getK8sConfig() *rest.Config {

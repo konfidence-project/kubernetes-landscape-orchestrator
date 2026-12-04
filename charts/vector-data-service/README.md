@@ -32,6 +32,7 @@ Kubernetes: `>=1.27.0-0`
 | image.repository | string | `"ghcr.io/konfidence-project/vector-data-service"` | Image repository. |
 | image.tag | string | `""` | Image tag. Defaults to `.Chart.AppVersion` when empty. |
 | imagePullSecrets | list | `[]` | Image pull secrets for private registries. |
+| metricsPort | int | `9090` | Container port for the Prometheus `/metrics` listener, separate from `port` and not exposed by the Service. Set to `0` to disable. Scrape configuration (e.g. `podAnnotations`) is left to the consumer. |
 | nameOverride | string | `""` | Override the chart name used in resource names. |
 | nodeSelector | object | `{}` | Node selector for the service Pod. |
 | podAnnotations | object | `{}` | Annotations to add to the service Pod. |

@@ -1,6 +1,11 @@
 # -- Container port the service binds (unprivileged; runs as non-root, no caps).
 port: 4000
 
+# -- Container port for the Prometheus `/metrics` listener, separate from `port`
+# and not exposed by the Service. Set to `0` to disable. Scrape configuration
+# (e.g. `podAnnotations`) is left to the consumer.
+metricsPort: 9090
+
 # -- Override the chart name used in resource names.
 nameOverride: ""
 # -- Override the fully-qualified app name used in resource names.

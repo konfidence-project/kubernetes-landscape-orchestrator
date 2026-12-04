@@ -48,7 +48,6 @@ type VectorDataService struct {
 	// considered ready.
 	ready   func() bool
 	sfGroup singleflight.Group // prevent multiple k8s requests
-
 }
 
 // NewVectorDataService returns an initialized vector-data service instance. The
@@ -94,11 +93,15 @@ type BulkResponse struct {
 
 // Routes sets up the HTTP multiplexer and paths
 func (v *VectorDataService) routes() http.Handler {
+	api := http.NewServeMux()
+	api.HandleFunc("POST /ofrep/v1/evaluate/flags/{key}", v.handleEvaluateSingle)
+	api.HandleFunc("POST /ofrep/v1/evaluate/flags", v.handleEvaluateBulk)
+
 	mux := http.NewServeMux()
+	// Kubelet probes stay out of the request metrics: they would dominate them and say nothing about clients.
 	mux.HandleFunc("GET /healthz", v.handleHealthz)
 	mux.HandleFunc("GET /readyz", v.handleReadyz)
-	mux.HandleFunc("POST /ofrep/v1/evaluate/flags/{key}", v.handleEvaluateSingle)
-	mux.HandleFunc("POST /ofrep/v1/evaluate/flags", v.handleEvaluateBulk)
+	mux.Handle("/", instrument(api))
 	return mux
 }
 
