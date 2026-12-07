@@ -53,19 +53,21 @@ func setLifecycleConditions(deployment *konfidencev1alpha1.ArtifactDeployment, c
 	}
 
 	meta.RemoveStatusCondition(conditions, konfidencev1alpha1.StalledCondition)
-	if meta.FindStatusCondition(*conditions, konfidencev1alpha1.ArtifactDeploymentReadyCondition) == nil {
-		setReady(deployment, metav1.ConditionFalse, reasonPending, "Ready has not been evaluated yet")
-	}
-	ready := meta.FindStatusCondition(*conditions, konfidencev1alpha1.ArtifactDeploymentReadyCondition)
-	if ready.Status == metav1.ConditionTrue {
+	reason, message := reasonPending, "Ready has not been evaluated yet"
+	switch ready := meta.FindStatusCondition(*conditions, konfidencev1alpha1.ArtifactDeploymentReadyCondition); {
+	case ready == nil:
+		setReady(deployment, metav1.ConditionFalse, reason, message)
+	case ready.Status == metav1.ConditionTrue:
 		meta.RemoveStatusCondition(conditions, konfidencev1alpha1.ArtifactDeploymentReconcilingCondition)
 		return
+	default:
+		reason, message = ready.Reason, ready.Message
 	}
 	meta.SetStatusCondition(conditions, metav1.Condition{
 		Type:               konfidencev1alpha1.ArtifactDeploymentReconcilingCondition,
 		Status:             metav1.ConditionTrue,
-		Reason:             ready.Reason,
-		Message:            ready.Message,
+		Reason:             reason,
+		Message:            message,
 		ObservedGeneration: deployment.Generation,
 	})
 }
