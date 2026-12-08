@@ -66,19 +66,6 @@ func configSecret() *corev1.Secret {
 	}
 }
 
-func TestClientForReadyTargetUsesLocalClientWithoutLookup(t *testing.T) {
-	local := fake.NewClientBuilder().Build()
-	provider, err := NewKubernetesClientProvider(local, &testReader{})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	got, err := provider.ClientForReadyTarget(t.Context(), "landscape", "helm.konfidence.cloud")
-	if err != nil || got != local {
-		t.Fatalf("ClientForReadyTarget() = (%v, %v), want the local client", got, err)
-	}
-}
-
 func TestKubernetesClientProviderWithoutSecretRead(t *testing.T) {
 	local := fake.NewClientBuilder().Build()
 	for _, tt := range []struct {

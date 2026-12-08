@@ -6,13 +6,13 @@ import (
 
 	konfidencev1alpha1 "github.com/konfidence-project/konfidence/api/v1alpha1"
 	pkgctrl "github.com/konfidence-project/konfidence/pkg/controller"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	targethelpers "github.com/konfidence-project/konfidence/pkg/deployer/deploymenttarget"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
-	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
 const StageRouteCleanupControllerName = "kubernetes-stage-route-cleanup-controller"
@@ -38,13 +38,25 @@ func (r *StageRouteCleanupReconciler) Reconcile(ctx context.Context, req ctrl.Re
 		return ctrl.Result{}, nil
 	}
 
-	targetClient, err := r.ClientProvider.ClientForReadyTarget(ctx, req.Namespace, "")
+	artifactTypes, err := recordedRouteTargets(stage)
 	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("get route client for stage %s: %w", stage.Name, err)
+		return ctrl.Result{}, err
 	}
-	route := &gwapiv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Name: StageRouteName(stage.Name), Namespace: req.Namespace}}
-	if err := client.IgnoreNotFound(targetClient.Delete(ctx, route)); err != nil {
-		return ctrl.Result{}, fmt.Errorf("delete HTTPRoute for stage %s: %w", stage.Name, err)
+	for _, artifactType := range artifactTypes {
+		target, err := targethelpers.FindReady(ctx, r.Client, req.Namespace, artifactType)
+		if apierrors.IsNotFound(err) {
+			continue // An unready or removed target is treated as absent.
+		}
+		if err != nil {
+			return ctrl.Result{}, fmt.Errorf("find DeploymentTarget for %s: %w", artifactType, err)
+		}
+		targetClient, err := r.ClientProvider.ClientForTarget(ctx, target)
+		if err != nil {
+			return ctrl.Result{}, fmt.Errorf("get client for DeploymentTarget %s: %w", target.Name, err)
+		}
+		if err := deleteStageRoute(ctx, targetClient, req.Namespace, stage.Name); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 
 	patch := client.MergeFrom(stage.DeepCopy())

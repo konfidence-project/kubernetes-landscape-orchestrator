@@ -55,17 +55,6 @@ func NewKubernetesClientProvider(
 	}, nil
 }
 
-// ClientForReadyTarget returns the control-plane client without looking up a target.
-func (p *KubernetesClientProvider) ClientForReadyTarget(
-	_ context.Context,
-	_ string,
-	_ konfidencev1alpha1.ArtifactType,
-) (client.Client, error) {
-	// TODO(konfidence-project/kubernetes-landscape-orchestrator#78): Resolve routing
-	// targets once activation and stage deletion support remote routes.
-	return p.local, nil
-}
-
 // ClientForTarget returns the local client if spec.parameters is absent.
 // Otherwise, it uses the target's kubeconfig Secret to return a remote client.
 // The caller selects the target and checks readiness.
