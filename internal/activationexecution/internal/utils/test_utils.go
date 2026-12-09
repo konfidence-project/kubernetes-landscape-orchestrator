@@ -158,6 +158,7 @@ func CreateVectorActivation(
 			StageVersion:     stageVersionName,
 			Vector:           vectorName,
 			VectorDeployment: vectorDeploymentName,
+			ArtifactTypes:    []konfidencev1alpha1.ArtifactType{"helm.konfidence.cloud"},
 		},
 	}
 
@@ -305,6 +306,7 @@ func CreateReadyLocalDeploymentTarget(ctx context.Context, k8sClient client.Clie
 		Status:             metav1.ConditionTrue,
 		Reason:             "Accepted",
 		Message:            "test",
+		ObservedGeneration: target.Generation,
 		LastTransitionTime: metav1.Now(),
 	})
 	Expect(k8sClient.Status().Update(ctx, target)).To(Succeed())

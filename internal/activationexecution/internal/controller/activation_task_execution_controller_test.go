@@ -7,6 +7,7 @@ import (
 
 	konfidencev1alpha1 "github.com/konfidence-project/konfidence/api/v1alpha1"
 	testutil "github.com/konfidence-project/kubernetes-landscape-orchestrator/internal/activationexecution/internal/utils"
+	"github.com/konfidence-project/kubernetes-landscape-orchestrator/internal/deploymenttarget"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
@@ -16,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
@@ -33,6 +35,7 @@ var _ = Describe("ActivationTaskExecution Controller", func() {
 		StageVersion            = "stage-version-stage-dev-068945876"
 		Vector001               = "https://registry.kdenv.lab/ocm/vector//common.konfidence.cloud/example/vector:0.0.1"
 		VectorDeployment        = "vector-deployment-001"
+		helmArtifactType        = "helm.konfidence.cloud"
 		compA                   = "comp-a"
 		compB                   = "comp-b"
 		timeout                 = time.Second * 10
@@ -48,6 +51,7 @@ var _ = Describe("ActivationTaskExecution Controller", func() {
 		testutil.CleanupStages(k8sClient)
 		testutil.CleanupStageVersions(k8sClient)
 		testutil.CleanupDeploymentTargets(k8sClient)
+		Expect(k8sClient.DeleteAllOf(context.Background(), &konfidencev1alpha1.VectorData{}, client.InNamespace(Namespace))).To(Succeed())
 	}
 
 	BeforeEach(cleanup)
@@ -70,12 +74,18 @@ var _ = Describe("ActivationTaskExecution Controller", func() {
 
 	createVectorDeploymentWithResults := func(ctx context.Context, name string, results map[string]konfidencev1alpha1.ComponentDeploymentResults) {
 		testutil.CreateVectorDeployment(ctx, k8sClient, name, Namespace, Vector001)
+		vectorData := &konfidencev1alpha1.VectorData{
+			ObjectMeta: metav1.ObjectMeta{Name: name + "-data", Namespace: Namespace},
+			Spec:       konfidencev1alpha1.VectorDataSpec{DeploymentResults: results},
+		}
+		Expect(k8sClient.Create(ctx, vectorData)).To(Succeed())
 		vd := &konfidencev1alpha1.VectorDeployment{}
 		key := types.NamespacedName{Name: name, Namespace: Namespace}
 		Eventually(func(g Gomega) {
 			g.Expect(k8sClient.Get(ctx, key, vd)).To(Succeed())
 		}, timeout, interval).Should(Succeed())
 		vd.Status.DeploymentResults = results
+		vd.Status.ResultingVectorData = &konfidencev1alpha1.LocalObjectReference{Name: vectorData.Name}
 		testutil.UpdateVectorDeploymentStatus(ctx, k8sClient, vd)
 	}
 
@@ -83,7 +93,7 @@ var _ = Describe("ActivationTaskExecution Controller", func() {
 		It("preserves stage routing when a result breaches the selected-port contract", func() {
 			ctx := context.Background()
 			testutil.CreateStage(ctx, k8sClient, Stage, Namespace)
-			testutil.CreateReadyLocalDeploymentTarget(ctx, k8sClient, "local-target", Namespace, "helm.konfidence.cloud")
+			testutil.CreateReadyLocalDeploymentTarget(ctx, k8sClient, "local-target", Namespace, helmArtifactType)
 			testutil.CreateVectorActivation(ctx, k8sClient, "vector-activation-001", Namespace, Stage, StageVersion, Vector001, VectorDeployment)
 			createVectorDeploymentWithResults(ctx, VectorDeployment, map[string]konfidencev1alpha1.ComponentDeploymentResults{
 				compA: {
@@ -109,12 +119,14 @@ var _ = Describe("ActivationTaskExecution Controller", func() {
 			// Keep the manager's type filter from racing this explicit reconciliation.
 			testutil.CreateActivationTaskExecution(ctx, k8sClient, ActivationTaskExecution, Namespace,
 				"direct-reconcile", ActivationTaskExecSpec, "vector-activation-001")
+			clientProvider, err := deploymenttarget.NewKubernetesClientProvider(k8sClient, k8sClient)
+			Expect(err).NotTo(HaveOccurred())
 			reconciler := &ActivationTaskExecutionReconciler{
 				Client: k8sClient, Scheme: reconcileScheme, Recorder: events.NewFakeRecorder(10),
-				Landscape: &LandscapeClientProvider{Local: k8sClient, Reader: k8sClient, Scheme: reconcileScheme},
+				ClientProvider: clientProvider,
 			}
 			key := types.NamespacedName{Name: ActivationTaskExecution, Namespace: Namespace}
-			_, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+			_, err = reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key})
 			Expect(err).To(MatchError(ContainSubstring("broken")))
 			Expect(k8sClient.Get(ctx, routeKey, route)).To(Succeed())
 			Expect(route.Spec).To(Equal(*originalSpec))
@@ -142,32 +154,33 @@ var _ = Describe("ActivationTaskExecution Controller", func() {
 			otherType := deploymentResult("other-type", "other-type", ServicePort1, "http")
 			otherType.Type = "other"
 
-			vectorDeployment := &konfidencev1alpha1.VectorDeployment{}
-			vectorDeployment.Name = VectorDeployment
-			vectorDeployment.Status.DeploymentResults = map[string]konfidencev1alpha1.ComponentDeploymentResults{
+			vectorData := &konfidencev1alpha1.VectorData{}
+			vectorData.Name = VectorDeployment + "-data"
+			vectorData.Spec.DeploymentResults = map[string]konfidencev1alpha1.ComponentDeploymentResults{
 				compA: {exposed, unexposed, optedOut},
 				compB: {otherType},
 			}
 
-			rules, err := buildRouteRules(Stage, vectorDeployment)
+			spec, err := buildRouteSpec(gatewayRouteConfig{GatewayName: defaultGatewayName}, Stage, vectorData)
 
 			Expect(err).NotTo(HaveOccurred())
-			Expect(rules).To(HaveLen(1))
-			verifyRule(rules[0], Stage, ServiceName1, ServiceName1, ServicePort1, VectorDeployment)
+			Expect(spec.ParentRefs).To(Equal([]gwapiv1.ParentReference{{Name: defaultGatewayName}}))
+			Expect(spec.Rules).To(HaveLen(1))
+			verifyRule(spec.Rules[0], Stage, ServiceName1, ServiceName1, ServicePort1, vectorData.Name)
 		})
 
 		DescribeTable("rejects contract breaches without returning partial rules", func(raw, message string) {
 			broken := deploymentResult("broken", "broken", ServicePort2, "http")
 			broken.Spec.Raw = []byte(raw)
-			vd := &konfidencev1alpha1.VectorDeployment{}
-			vd.Status.DeploymentResults = map[string]konfidencev1alpha1.ComponentDeploymentResults{
+			vectorData := &konfidencev1alpha1.VectorData{}
+			vectorData.Spec.DeploymentResults = map[string]konfidencev1alpha1.ComponentDeploymentResults{
 				compA: {deploymentResult(ServiceName1, ServiceName1, ServicePort1, "http"), broken},
 			}
 
-			rules, err := buildRouteRules(Stage, vd)
+			spec, err := buildRouteSpec(gatewayRouteConfig{GatewayName: defaultGatewayName}, Stage, vectorData)
 
 			Expect(err).To(MatchError(And(ContainSubstring("broken"), ContainSubstring(message))))
-			Expect(rules).To(BeNil())
+			Expect(spec).To(Equal(gwapiv1.HTTPRouteSpec{}))
 		},
 			Entry("malformed JSON", `{"IngressExposedPortName":"http"`, "decode ServiceSpec"),
 			Entry(
@@ -185,7 +198,7 @@ var _ = Describe("ActivationTaskExecution Controller", func() {
 		It("creates a single per-stage HTTPRoute with a rule per north-south deployment result", func() {
 			ctx := context.Background()
 			testutil.CreateStage(ctx, k8sClient, Stage, Namespace)
-			testutil.CreateReadyLocalDeploymentTarget(ctx, k8sClient, "local-target", Namespace, "helm.konfidence.cloud")
+			testutil.CreateReadyLocalDeploymentTarget(ctx, k8sClient, "local-target", Namespace, helmArtifactType)
 			testutil.CreateVectorActivation(ctx, k8sClient, "vector-activation-001", Namespace, Stage, StageVersion, Vector001, VectorDeployment)
 			createVectorDeploymentWithResults(ctx, VectorDeployment, map[string]konfidencev1alpha1.ComponentDeploymentResults{
 				compA: {deploymentResult(ServiceName1, ServiceName1, ServicePort1, "http")},
@@ -211,8 +224,8 @@ var _ = Describe("ActivationTaskExecution Controller", func() {
 			}, timeout, interval).Should(Succeed())
 
 			// rules are sorted by deployment-result name: candidates, interviews
-			verifyRule(route.Spec.Rules[0], Stage, ServiceName1, ServiceName1, ServicePort1, VectorDeployment)
-			verifyRule(route.Spec.Rules[1], Stage, ServiceName2, ServiceName2, ServicePort2, VectorDeployment)
+			verifyRule(route.Spec.Rules[0], Stage, ServiceName1, ServiceName1, ServicePort1, VectorDeployment+"-data")
+			verifyRule(route.Spec.Rules[1], Stage, ServiceName2, ServiceName2, ServicePort2, VectorDeployment+"-data")
 
 			ate := &konfidencev1alpha1.ActivationTaskExecution{}
 			Eventually(func(g Gomega) {
@@ -230,7 +243,7 @@ var _ = Describe("ActivationTaskExecution Controller", func() {
 		It("patches the existing per-stage route in place on a flip", func() {
 			ctx := context.Background()
 			testutil.CreateStage(ctx, k8sClient, Stage, Namespace)
-			testutil.CreateReadyLocalDeploymentTarget(ctx, k8sClient, "local-target", Namespace, "helm.konfidence.cloud")
+			testutil.CreateReadyLocalDeploymentTarget(ctx, k8sClient, "local-target", Namespace, helmArtifactType)
 
 			testutil.CreateVectorActivation(ctx, k8sClient, "vector-activation-001", Namespace, Stage, StageVersion, Vector001, VectorDeployment)
 			createVectorDeploymentWithResults(ctx, VectorDeployment, map[string]konfidencev1alpha1.ComponentDeploymentResults{
@@ -244,7 +257,7 @@ var _ = Describe("ActivationTaskExecution Controller", func() {
 			Eventually(func(g Gomega) {
 				g.Expect(k8sClient.Get(ctx, routeKey, route)).To(Succeed())
 				g.Expect(route.Spec.Rules).To(HaveLen(1))
-				g.Expect(route.Spec.Rules[0].Filters[0].RequestHeaderModifier.Set[0].Value).To(Equal(VectorDeployment))
+				g.Expect(route.Spec.Rules[0].Filters[0].RequestHeaderModifier.Set[0].Value).To(Equal(VectorDeployment + "-data"))
 			}, timeout, interval).Should(Succeed())
 
 			// flip: new VD + new activation + new execution
@@ -266,7 +279,7 @@ var _ = Describe("ActivationTaskExecution Controller", func() {
 			Eventually(func(g Gomega) {
 				g.Expect(k8sClient.Get(ctx, routeKey, route)).To(Succeed())
 				g.Expect(route.Spec.Rules).To(HaveLen(1))
-				g.Expect(route.Spec.Rules[0].Filters[0].RequestHeaderModifier.Set[0].Value).To(Equal(vd2))
+				g.Expect(route.Spec.Rules[0].Filters[0].RequestHeaderModifier.Set[0].Value).To(Equal(vd2 + "-data"))
 				g.Expect(*route.Spec.Rules[0].BackendRefs[0].Port).To(Equal(gwapiv1.PortNumber(8080)))
 			}, timeout, interval).Should(Succeed())
 
@@ -281,7 +294,7 @@ var _ = Describe("ActivationTaskExecution Controller", func() {
 			stage := testutil.CreateStage(ctx, k8sClient, Stage, Namespace)
 			controllerutil.AddFinalizer(stage, stageRouteFinalizer)
 			Expect(k8sClient.Update(ctx, stage)).To(Succeed())
-			testutil.CreateReadyLocalDeploymentTarget(ctx, k8sClient, "local-target", Namespace, "helm.konfidence.cloud")
+			testutil.CreateReadyLocalDeploymentTarget(ctx, k8sClient, "local-target", Namespace, helmArtifactType)
 
 			routeKey := types.NamespacedName{Name: StageRouteName(Stage), Namespace: Namespace}
 			route := &gwapiv1.HTTPRoute{}
@@ -315,7 +328,7 @@ var _ = Describe("ActivationTaskExecution Controller", func() {
 		It("succeeds when no route exists and no result selects a north-south port", func() {
 			ctx := context.Background()
 			testutil.CreateStage(ctx, k8sClient, Stage, Namespace)
-			testutil.CreateReadyLocalDeploymentTarget(ctx, k8sClient, "local-target", Namespace, "helm.konfidence.cloud")
+			testutil.CreateReadyLocalDeploymentTarget(ctx, k8sClient, "local-target", Namespace, helmArtifactType)
 			testutil.CreateVectorActivation(ctx, k8sClient, "vector-activation-001", Namespace, Stage, StageVersion, Vector001, VectorDeployment)
 			createVectorDeploymentWithResults(ctx, VectorDeployment, map[string]konfidencev1alpha1.ComponentDeploymentResults{
 				compA: {deploymentResult(ServiceName1, ServiceName1, ServicePort1, "")},
@@ -335,7 +348,7 @@ var _ = Describe("ActivationTaskExecution Controller", func() {
 		It("skips a superseded execution without touching the route", func() {
 			ctx := context.Background()
 			stage := testutil.CreateStage(ctx, k8sClient, Stage, Namespace)
-			testutil.CreateReadyLocalDeploymentTarget(ctx, k8sClient, "local-target", Namespace, "helm.konfidence.cloud")
+			testutil.CreateReadyLocalDeploymentTarget(ctx, k8sClient, "local-target", Namespace, helmArtifactType)
 
 			// older StageVersion first, then a strictly newer active one
 			testutil.CreateStageVersion(ctx, k8sClient, "sv-old", Namespace, Stage, Vector001)
@@ -376,7 +389,7 @@ var _ = Describe("ActivationTaskExecution Controller", func() {
 
 		activate := func(ctx context.Context, spec string) {
 			testutil.CreateStage(ctx, k8sClient, Stage, Namespace)
-			testutil.CreateReadyLocalDeploymentTarget(ctx, k8sClient, "local-target", Namespace, "helm.konfidence.cloud")
+			testutil.CreateReadyLocalDeploymentTarget(ctx, k8sClient, "local-target", Namespace, helmArtifactType)
 			testutil.CreateVectorActivation(ctx, k8sClient, "vector-activation-001", Namespace, Stage, StageVersion, Vector001, VectorDeployment)
 			createVectorDeploymentWithResults(ctx, VectorDeployment, map[string]konfidencev1alpha1.ComponentDeploymentResults{
 				compA: {deploymentResult(ServiceName1, ServiceName1, ServicePort1, "http")},
@@ -577,8 +590,9 @@ var _ = Describe("ActivationTaskExecution Controller", func() {
 			ctx := context.Background()
 			stage := testutil.CreateStage(ctx, k8sClient, Stage, Namespace)
 			controllerutil.AddFinalizer(stage, stageRouteFinalizer)
+			Expect(setRecordedRouteTargets(stage, []konfidencev1alpha1.ArtifactType{helmArtifactType})).To(Succeed())
 			Expect(k8sClient.Update(ctx, stage)).To(Succeed())
-			testutil.CreateReadyLocalDeploymentTarget(ctx, k8sClient, "local-target", Namespace, "helm.konfidence.cloud")
+			testutil.CreateReadyLocalDeploymentTarget(ctx, k8sClient, "local-target", Namespace, helmArtifactType)
 
 			route := &gwapiv1.HTTPRoute{}
 			route.Name = StageRouteName(Stage)
@@ -603,8 +617,9 @@ var _ = Describe("ActivationTaskExecution Controller", func() {
 			ctx := context.Background()
 			stage := testutil.CreateStage(ctx, k8sClient, Stage, Namespace)
 			controllerutil.AddFinalizer(stage, stageRouteFinalizer)
+			Expect(setRecordedRouteTargets(stage, []konfidencev1alpha1.ArtifactType{helmArtifactType})).To(Succeed())
 			Expect(k8sClient.Update(ctx, stage)).To(Succeed())
-			testutil.CreateReadyLocalDeploymentTarget(ctx, k8sClient, "local-target", Namespace, "helm.konfidence.cloud")
+			testutil.CreateReadyLocalDeploymentTarget(ctx, k8sClient, "local-target", Namespace, helmArtifactType)
 
 			Expect(k8sClient.Delete(ctx, stage)).To(Succeed())
 
