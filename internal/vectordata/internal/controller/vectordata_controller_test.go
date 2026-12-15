@@ -18,11 +18,10 @@ import (
 
 var _ = Describe("VectorData Controller", func() {
 	const (
-		ns                 = "default"
-		timeout            = 10 * time.Second
-		interval           = 250 * time.Millisecond
-		httpK8sServiceType = "http-k8s-service"
-		apiResult          = "api"
+		ns        = "default"
+		timeout   = 10 * time.Second
+		interval  = 250 * time.Millisecond
+		apiResult = "api"
 	)
 
 	AfterEach(func() {
@@ -206,7 +205,7 @@ func newVectorData(
 		spec.Authored = &runtime.RawExtension{Raw: json.RawMessage(authoredJSON)}
 	}
 	return &konfidencev1alpha1.VectorData{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: vectorDataTestNamespace},
 		Spec:       spec,
 	}
 }

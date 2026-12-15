@@ -14,6 +14,9 @@ import (
 	. "github.com/onsi/gomega"
 
 	konfidencev1alpha1 "github.com/konfidence-project/konfidence/api/v1alpha1"
+	"github.com/konfidence-project/kubernetes-landscape-orchestrator/internal"
+	"github.com/konfidence-project/kubernetes-landscape-orchestrator/internal/deploymenttarget"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
@@ -59,6 +62,16 @@ var _ = BeforeSuite(func() {
 
 	k8sClient, err = client.New(cfg, client.Options{Scheme: scheme.Scheme})
 	Expect(err).NotTo(HaveOccurred())
+	target := &konfidencev1alpha1.DeploymentTarget{
+		ObjectMeta: metav1.ObjectMeta{Name: "local-helm", Namespace: vectorDataTestNamespace},
+		Spec:       konfidencev1alpha1.DeploymentTargetSpec{ArtifactType: internal.ArtifactTypeHelm},
+	}
+	Expect(k8sClient.Create(ctx, target)).To(Succeed())
+	target.Status.Conditions = []metav1.Condition{{
+		Type: konfidencev1alpha1.DeploymentTargetReadyCondition, Status: metav1.ConditionTrue,
+		Reason: "Accepted", Message: "Local runtime", LastTransitionTime: metav1.Now(),
+	}}
+	Expect(k8sClient.Status().Update(ctx, target)).To(Succeed())
 
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme:  scheme.Scheme,
@@ -67,11 +80,14 @@ var _ = BeforeSuite(func() {
 	Expect(err).ToNot(HaveOccurred())
 
 	reconcileScheme = mgr.GetScheme()
+	provider, err := deploymenttarget.NewKubernetesClientProvider(mgr.GetClient(), mgr.GetAPIReader())
+	Expect(err).NotTo(HaveOccurred())
 
 	Expect((&VectorDataReconciler{
-		Client:   mgr.GetClient(),
-		Scheme:   mgr.GetScheme(),
-		Recorder: mgr.GetEventRecorder(VectorDataControllerName),
+		Client:         mgr.GetClient(),
+		Scheme:         mgr.GetScheme(),
+		Recorder:       mgr.GetEventRecorder(VectorDataControllerName),
+		ClientProvider: provider,
 	}).SetupWithManager(mgr, pkgctrl.NamespaceExclusions{})).To(Succeed())
 
 	go func() {
