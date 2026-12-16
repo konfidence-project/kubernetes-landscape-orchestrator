@@ -1,31 +1,42 @@
 package fluxcd_test
 
 import (
+	"encoding/json"
 	"testing"
 
-	"github.com/konfidence-project/konfidence/api/v1alpha1"
 	"github.com/konfidence-project/kubernetes-landscape-orchestrator/internal/fluxdeployer/internal/fluxcd"
 	"github.com/stretchr/testify/require"
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/util/json"
+	descv2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
+	ocmruntime "ocm.software/open-component-model/bindings/go/runtime"
 )
 
 const (
-	helmChartType     = "helmChart"
-	kustomizeType     = "kustomize"
-	ociArtifactType   = "ociArtifact"
-	imageReferenceKey = "imageReference"
-	podinfoHelmName   = "podinfo-helm"
-	contentTypeKey    = "type"
+	helmChartType   = "helmChart"
+	kustomizeType   = "kustomize"
+	podinfoHelmName = "podinfo-helm"
 )
 
+// rawAccess constructs an *ocmruntime.Raw from a JSON object map.
+// The map must include a "type" key (e.g. "ociArtifact" or "helm").
+func rawAccess(t *testing.T, obj map[string]interface{}) *ocmruntime.Raw {
+	t.Helper()
+	data, err := json.Marshal(obj)
+	require.NoError(t, err)
+
+	typeStr, _ := obj["type"].(string)
+	typ, err := ocmruntime.TypeFromString(typeStr)
+	require.NoError(t, err)
+
+	return &ocmruntime.Raw{Type: typ, Data: data}
+}
+
 func TestToHelm_OCIArtifact(t *testing.T) {
-	res := v1alpha1.OCMResource{
-		Name: podinfoHelmName,
-		Type: helmChartType,
-		Content: rawJSON(t, map[string]interface{}{
-			contentTypeKey:    ociArtifactType,
-			imageReferenceKey: "host.docker.internal:5000/helm-charts/podinfo:6.9.1",
+	res := descv2.Resource{
+		ElementMeta: descv2.ElementMeta{Name: podinfoHelmName},
+		Type:        helmChartType,
+		Access: rawAccess(t, map[string]interface{}{
+			"type":           "ociArtifact",
+			"imageReference": "host.docker.internal:5000/helm-charts/podinfo:6.9.1",
 		}),
 	}
 
@@ -38,11 +49,11 @@ func TestToHelm_OCIArtifact(t *testing.T) {
 }
 
 func TestToHelm_HelmRepository(t *testing.T) {
-	res := v1alpha1.OCMResource{
-		Name: podinfoHelmName,
-		Type: helmChartType,
-		Content: rawJSON(t, map[string]interface{}{
-			contentTypeKey:   "helm",
+	res := descv2.Resource{
+		ElementMeta: descv2.ElementMeta{Name: podinfoHelmName},
+		Type:        helmChartType,
+		Access: rawAccess(t, map[string]interface{}{
+			"type":           "helm",
 			"helmChart":      "podinfo:6.9.1",
 			"helmRepository": "https://stefanprodan.github.io/podinfo",
 		}),
@@ -57,11 +68,11 @@ func TestToHelm_HelmRepository(t *testing.T) {
 }
 
 func TestToHelm_HelmRepository_SeparateFields(t *testing.T) {
-	res := v1alpha1.OCMResource{
-		Name: podinfoHelmName,
-		Type: helmChartType,
-		Content: rawJSON(t, map[string]interface{}{
-			contentTypeKey:   "helm",
+	res := descv2.Resource{
+		ElementMeta: descv2.ElementMeta{Name: podinfoHelmName},
+		Type:        helmChartType,
+		Access: rawAccess(t, map[string]interface{}{
+			"type":           "helm",
 			"helmChart":      "podinfo",
 			"version":        "6.9.1",
 			"helmRepository": "https://repo",
@@ -76,20 +87,18 @@ func TestToHelm_HelmRepository_SeparateFields(t *testing.T) {
 }
 
 func TestToHelm_InvalidType(t *testing.T) {
-	res := v1alpha1.OCMResource{
-		Type: kustomizeType,
-	}
+	res := descv2.Resource{Type: kustomizeType}
 
 	_, err := fluxcd.Map(res).ToHelm()
 	require.Error(t, err)
 }
 
 func TestToHelm_InvalidOCIReference(t *testing.T) {
-	res := v1alpha1.OCMResource{
+	res := descv2.Resource{
 		Type: helmChartType,
-		Content: rawJSON(t, map[string]interface{}{
-			contentTypeKey:    ociArtifactType,
-			imageReferenceKey: "not-a-valid-ref",
+		Access: rawAccess(t, map[string]interface{}{
+			"type":           "ociArtifact",
+			"imageReference": "not-a-valid-ref",
 		}),
 	}
 
@@ -98,11 +107,11 @@ func TestToHelm_InvalidOCIReference(t *testing.T) {
 }
 
 func TestToHelm_OCIArtifact_HTTPSchemeStrippedInsecure(t *testing.T) {
-	res := v1alpha1.OCMResource{
+	res := descv2.Resource{
 		Type: helmChartType,
-		Content: rawJSON(t, map[string]interface{}{
-			contentTypeKey:    ociArtifactType,
-			imageReferenceKey: "http://kind-registry:5000/example-app/interviews-chart:0.1.0",
+		Access: rawAccess(t, map[string]interface{}{
+			"type":           "ociArtifact",
+			"imageReference": "http://kind-registry:5000/example-app/interviews-chart:0.1.0",
 		}),
 	}
 
@@ -116,11 +125,11 @@ func TestToHelm_OCIArtifact_HTTPSchemeStrippedInsecure(t *testing.T) {
 }
 
 func TestToKustomize_OCIArtifact_HTTPSchemeStrippedInsecure(t *testing.T) {
-	res := v1alpha1.OCMResource{
+	res := descv2.Resource{
 		Type: kustomizeType,
-		Content: rawJSON(t, map[string]interface{}{
-			contentTypeKey:    ociArtifactType,
-			imageReferenceKey: "http://kind-registry:5000/example-app/candidates-kustomization:v0.1.0",
+		Access: rawAccess(t, map[string]interface{}{
+			"type":           "ociArtifact",
+			"imageReference": "http://kind-registry:5000/example-app/candidates-kustomization:v0.1.0",
 		}),
 	}
 
@@ -133,11 +142,11 @@ func TestToKustomize_OCIArtifact_HTTPSchemeStrippedInsecure(t *testing.T) {
 }
 
 func TestToKustomize_OCIArtifact_HTTPSSchemeSecure(t *testing.T) {
-	res := v1alpha1.OCMResource{
+	res := descv2.Resource{
 		Type: kustomizeType,
-		Content: rawJSON(t, map[string]interface{}{
-			contentTypeKey:    ociArtifactType,
-			imageReferenceKey: "https://registry.example.com/app/kustomize:v1",
+		Access: rawAccess(t, map[string]interface{}{
+			"type":           "ociArtifact",
+			"imageReference": "https://registry.example.com/app/kustomize:v1",
 		}),
 	}
 
@@ -149,12 +158,12 @@ func TestToKustomize_OCIArtifact_HTTPSSchemeSecure(t *testing.T) {
 }
 
 func TestToKustomize_OCIArtifact(t *testing.T) {
-	res := v1alpha1.OCMResource{
-		Name: "podinfo-kustomize",
-		Type: kustomizeType,
-		Content: rawJSON(t, map[string]interface{}{
-			contentTypeKey:    ociArtifactType,
-			imageReferenceKey: "demo.goharbor.io/kden-test/kustomize/podinfo:v0.1.0",
+	res := descv2.Resource{
+		ElementMeta: descv2.ElementMeta{Name: "podinfo-kustomize"},
+		Type:        kustomizeType,
+		Access: rawAccess(t, map[string]interface{}{
+			"type":           "ociArtifact",
+			"imageReference": "demo.goharbor.io/kden-test/kustomize/podinfo:v0.1.0",
 		}),
 	}
 
@@ -167,29 +176,21 @@ func TestToKustomize_OCIArtifact(t *testing.T) {
 }
 
 func TestToKustomize_InvalidType(t *testing.T) {
-	res := v1alpha1.OCMResource{
-		Type: helmChartType,
-	}
+	res := descv2.Resource{Type: helmChartType}
 
 	_, err := fluxcd.Map(res).ToKustomize()
 	require.Error(t, err)
 }
 
 func TestToKustomize_InvalidOCIReference(t *testing.T) {
-	res := v1alpha1.OCMResource{
+	res := descv2.Resource{
 		Type: kustomizeType,
-		Content: rawJSON(t, map[string]interface{}{
-			contentTypeKey:    ociArtifactType,
-			imageReferenceKey: "invalid-ref",
+		Access: rawAccess(t, map[string]interface{}{
+			"type":           "ociArtifact",
+			"imageReference": "invalid-ref",
 		}),
 	}
 
 	_, err := fluxcd.Map(res).ToKustomize()
 	require.Error(t, err)
-}
-
-func rawJSON(t *testing.T, obj interface{}) runtime.RawExtension {
-	data, err := json.Marshal(obj)
-	require.NoError(t, err)
-	return runtime.RawExtension{Raw: data}
 }

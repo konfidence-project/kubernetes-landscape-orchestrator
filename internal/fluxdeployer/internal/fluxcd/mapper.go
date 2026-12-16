@@ -7,11 +7,15 @@ import (
 
 	"github.com/distribution/reference"
 	"github.com/konfidence-project/konfidence/api/v1alpha1"
-	"k8s.io/apimachinery/pkg/util/json"
+	descv2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
+	helmaccess "ocm.software/open-component-model/bindings/go/helm/spec/access"
+	helmv1 "ocm.software/open-component-model/bindings/go/helm/spec/access/v1"
+	ociaccess "ocm.software/open-component-model/bindings/go/oci/spec/access"
+	ociaccessv1 "ocm.software/open-component-model/bindings/go/oci/spec/access/v1"
 )
 
 type mapper struct {
-	resource v1alpha1.OCMResource
+	resource descv2.Resource
 }
 
 func (m mapper) ToHelm() (*HelmChartResource, error) {
@@ -19,72 +23,32 @@ func (m mapper) ToHelm() (*HelmChartResource, error) {
 		return nil, fmt.Errorf("type '%s' not parsable to HelmChartResource", m.resource.Type)
 	}
 
-	var accessType struct {
-		Type string `json:"type"`
-	}
-	if err := json.Unmarshal(m.resource.Content.Raw, &accessType); err != nil {
-		return nil, fmt.Errorf("unable to unmarshal content to accessType wrapper: %w", err)
+	if m.resource.Access == nil {
+		return nil, fmt.Errorf("resource %q has no access spec", m.resource.Name)
 	}
 
-	switch accessType.Type {
-	case "helm":
-		var helmContent struct {
-			Type           string `json:"type"`
-			HelmRepository string `json:"helmRepository"`
-			HelmChart      string `json:"helmChart"`
-			Version        string `json:"version"`
+	var oci ociaccessv1.OCIImage
+	if ociaccess.Scheme.Convert(m.resource.Access, &oci) == nil {
+		if err := oci.Validate(); err != nil {
+			return nil, fmt.Errorf("invalid ociArtifact access spec: %w", err)
 		}
+		return helmChartResourceFromImageReference(m.resource, oci.ImageReference)
+	}
 
-		if err := json.Unmarshal(m.resource.Content.Raw, &helmContent); err != nil {
-			return nil, fmt.Errorf("unable to unmarshal content to HelmChartResource: %w", err)
+	var helm helmv1.Helm
+	if helmaccess.Scheme.Convert(m.resource.Access, &helm) == nil {
+		if err := helm.Validate(); err != nil {
+			return nil, fmt.Errorf("invalid helm access spec: %w", err)
 		}
-
-		helmChartResource := &HelmChartResource{
-			OCMResource: m.resource,
-			Repository:  helmContent.HelmRepository,
-		}
-
-		if strings.Contains(helmContent.HelmChart, ":") {
-			parts := strings.Split(helmContent.HelmChart, ":")
-			helmChartResource.ChartName = parts[0]
-			helmChartResource.Version = parts[1]
-		} else {
-			helmChartResource.ChartName = helmContent.HelmChart
-			helmChartResource.Version = helmContent.Version
-		}
-
-		return helmChartResource, nil
-	case "ociArtifact":
-		var ociContent struct {
-			Type           string `json:"type"`
-			ImageReference string `json:"imageReference"`
-		}
-
-		if err := json.Unmarshal(m.resource.Content.Raw, &ociContent); err != nil {
-			return nil, fmt.Errorf("unable to unmarshal content to HelmChartResource: %w", err)
-		}
-
-		bareRef, insecure := splitScheme(ociContent.ImageReference)
-		ref, err := reference.Parse(bareRef)
-		if err != nil {
-			return nil, fmt.Errorf("unable to parse kustomizeImage reference: %w", err)
-		}
-
-		namedTaggedRef, ok := ref.(reference.NamedTagged)
-		if !ok {
-			return nil, fmt.Errorf("imageReference must be in format %q, got %q", "<repository-url>:<tag>", ociContent.ImageReference)
-		}
-
 		return &HelmChartResource{
-			OCMResource: m.resource,
-			Repository:  fmt.Sprintf("oci://%s/%s", reference.Domain(namedTaggedRef), path.Dir(reference.Path(namedTaggedRef))),
-			ChartName:   path.Base(reference.Path(namedTaggedRef)),
-			Version:     namedTaggedRef.Tag(),
-			Insecure:    insecure,
+			Resource:   m.resource,
+			Repository: helm.HelmRepository,
+			ChartName:  helm.GetChartName(),
+			Version:    helm.GetVersion(),
 		}, nil
-	default:
-		return nil, fmt.Errorf("access type '%s' not parsable to HelmChartResource (supported: helm, ociArtifact)", accessType.Type)
 	}
+
+	return nil, fmt.Errorf("access type %q not parsable to HelmChartResource (supported: helm, ociArtifact)", m.resource.Access.GetType())
 }
 
 func (m mapper) ToKustomize() (*KustomizeResource, error) {
@@ -92,42 +56,65 @@ func (m mapper) ToKustomize() (*KustomizeResource, error) {
 		return nil, fmt.Errorf("type '%s' not parsable to KustomizeResource", m.resource.Type)
 	}
 
-	var kustomizeContent struct {
-		Type           string `json:"type"`
-		ImageReference string `json:"imageReference"`
-	}
-	if err := json.Unmarshal(m.resource.Content.Raw, &kustomizeContent); err != nil {
-		return nil, fmt.Errorf("unable to unmarshal content to KustomizeResource: %w", err)
+	if m.resource.Access == nil {
+		return nil, fmt.Errorf("resource %q has no access spec", m.resource.Name)
 	}
 
-	if kustomizeContent.Type != "ociArtifact" {
-		return nil, fmt.Errorf("type '%s' not parsable to KustomizeResource", kustomizeContent.Type)
+	var oci ociaccessv1.OCIImage
+	if err := ociaccess.Scheme.Convert(m.resource.Access, &oci); err != nil {
+		return nil, fmt.Errorf("access type %q not parsable to KustomizeResource: %w", m.resource.Access.GetType(), err)
+	}
+	if err := oci.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid ociArtifact access spec: %w", err)
 	}
 
-	bareRef, insecure := splitScheme(kustomizeContent.ImageReference)
+	return kustomizeResourceFromImageReference(m.resource, oci.ImageReference)
+}
+
+func Map(resource descv2.Resource) mapper {
+	return mapper{resource: resource}
+}
+
+func helmChartResourceFromImageReference(resource descv2.Resource, imageReference string) (*HelmChartResource, error) {
+	bareRef, insecure := splitScheme(imageReference)
 	ref, err := reference.Parse(bareRef)
 	if err != nil {
-		return nil, fmt.Errorf("unable to parse kustomizeImage reference: %w", err)
+		return nil, fmt.Errorf("unable to parse image reference: %w", err)
 	}
 
 	namedTaggedRef, ok := ref.(reference.NamedTagged)
 	if !ok {
-		return nil, fmt.Errorf("imageReference must be in format %q, got %q", "<repository-url>:<tag>", kustomizeContent.ImageReference)
+		return nil, fmt.Errorf("imageReference must be in format %q, got %q", "<repository-url>:<tag>", imageReference)
 	}
 
-	kustomizeResource := &KustomizeResource{
-		OCMResource: m.resource,
-		Path:        "./", // TODO use path from OCM (custom access type?)
-		Tag:         namedTaggedRef.Tag(),
-		Repository:  fmt.Sprintf("oci://%s/%s", reference.Domain(namedTaggedRef), reference.Path(namedTaggedRef)),
-		Insecure:    insecure,
-	}
-
-	return kustomizeResource, nil
+	return &HelmChartResource{
+		Resource:   resource,
+		Repository: fmt.Sprintf("oci://%s/%s", reference.Domain(namedTaggedRef), path.Dir(reference.Path(namedTaggedRef))),
+		ChartName:  path.Base(reference.Path(namedTaggedRef)),
+		Version:    namedTaggedRef.Tag(),
+		Insecure:   insecure,
+	}, nil
 }
 
-func Map(resource v1alpha1.OCMResource) mapper {
-	return mapper{resource: resource}
+func kustomizeResourceFromImageReference(resource descv2.Resource, imageReference string) (*KustomizeResource, error) {
+	bareRef, insecure := splitScheme(imageReference)
+	ref, err := reference.Parse(bareRef)
+	if err != nil {
+		return nil, fmt.Errorf("unable to parse image reference: %w", err)
+	}
+
+	namedTaggedRef, ok := ref.(reference.NamedTagged)
+	if !ok {
+		return nil, fmt.Errorf("imageReference must be in format %q, got %q", "<repository-url>:<tag>", imageReference)
+	}
+
+	return &KustomizeResource{
+		Resource:   resource,
+		Path:       "./",
+		Tag:        namedTaggedRef.Tag(),
+		Repository: fmt.Sprintf("oci://%s/%s", reference.Domain(namedTaggedRef), reference.Path(namedTaggedRef)),
+		Insecure:   insecure,
+	}, nil
 }
 
 // splitScheme strips an optional http:// or https:// scheme from an OCM
@@ -144,4 +131,11 @@ func splitScheme(imageReference string) (bare string, insecure bool) {
 	default:
 		return imageReference, false
 	}
+}
+
+// DescriptorFromDeployment is a convenience wrapper that returns the full OCM v2 descriptor
+// from an ArtifactDeployment. Callers iterate the returned descriptor's Component.Resources
+// to locate resources by type.
+func DescriptorFromDeployment(deployment *v1alpha1.ArtifactDeployment) (descv2.Descriptor, error) {
+	return v1alpha1.DescriptorFromComponent(deployment.Spec.Component)
 }

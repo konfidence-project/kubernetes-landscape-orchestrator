@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -22,7 +23,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
+	descv2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
+	descruntime "ocm.software/open-component-model/bindings/go/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -119,15 +121,32 @@ var _ = Describe("Stalled condition on ArtifactDeployments", func() {
 	})
 
 	newDeployment := func(
-		artifactType konfidencev1alpha1.ArtifactType, resourceType string, content runtime.RawExtension,
+		artifactType konfidencev1alpha1.ArtifactType, resourceType string, accessJSON []byte,
 	) *konfidencev1alpha1.ArtifactDeployment {
+		var access *descruntime.Raw
+		if len(accessJSON) > 0 {
+			var typHolder struct {
+				Type string `json:"type"`
+			}
+			// Use stdlib json to extract the type field for the Raw.Type.
+			if err := json.Unmarshal(accessJSON, &typHolder); err == nil && typHolder.Type != "" {
+				typ, _ := descruntime.TypeFromString(typHolder.Type)
+				access = &descruntime.Raw{Type: typ, Data: accessJSON}
+			} else {
+				access = &descruntime.Raw{Data: accessJSON}
+			}
+		}
 		return &konfidencev1alpha1.ArtifactDeployment{
 			ObjectMeta: metav1.ObjectMeta{Name: stalledDeploymentName, Namespace: stalledNamespace, Generation: 3},
 			Spec: konfidencev1alpha1.ArtifactDeploymentSpec{
 				ArtifactType: artifactType,
-				Component: konfidencev1alpha1.OCMComponent{Resources: []konfidencev1alpha1.OCMResource{
-					{Name: "a", Type: resourceType, Content: content},
-				}},
+				Component: konfidencev1alpha1.OCMComponent{
+					Descriptor: descv2.Descriptor{
+						Component: descv2.Component{Resources: []descv2.Resource{
+							{ElementMeta: descv2.ElementMeta{Name: "a"}, Type: resourceType, Access: access},
+						}},
+					},
+				},
 			},
 		}
 	}
@@ -197,8 +216,9 @@ var _ = Describe("Stalled condition on ArtifactDeployments", func() {
 	}
 
 	Context("Helm", func() {
+		helmOCIAccessJSON := []byte(`{"type":"ociArtifact","imageReference":"host.example.com/charts/podinfo:6.9.1"}`)
 		helmDeployment := func() *konfidencev1alpha1.ArtifactDeployment {
-			return newDeployment(internal.ArtifactTypeHelm, ocmResourceTypeHelmChart, rawHelmOCIContent())
+			return newDeployment(internal.ArtifactTypeHelm, ocmResourceTypeHelmChart, helmOCIAccessJSON)
 		}
 
 		It("removes an earlier stall and reports Reconciling when nothing blocks", func() {
@@ -272,7 +292,7 @@ var _ = Describe("Stalled condition on ArtifactDeployments", func() {
 		})
 
 		It("reports an artifact without a Helm chart resource", func() {
-			d := newDeployment(internal.ArtifactTypeHelm, "ociImage", rawHelmOCIContent())
+			d := newDeployment(internal.ArtifactTypeHelm, "ociImage", helmOCIAccessJSON)
 			cl := newClient(d)
 			drMock.EXPECT().MutateStatus(gomock.Any(), gomock.Any()).Return(nil)
 
@@ -283,7 +303,7 @@ var _ = Describe("Stalled condition on ArtifactDeployments", func() {
 		})
 
 		It("reports a Helm chart resource that cannot be mapped", func() {
-			d := newDeployment(internal.ArtifactTypeHelm, ocmResourceTypeHelmChart, runtime.RawExtension{Raw: []byte(`{}`)})
+			d := newDeployment(internal.ArtifactTypeHelm, ocmResourceTypeHelmChart, []byte(`{}`))
 			cl := newClient(d)
 			drMock.EXPECT().MutateStatus(gomock.Any(), gomock.Any()).Return(nil)
 
@@ -295,8 +315,11 @@ var _ = Describe("Stalled condition on ArtifactDeployments", func() {
 
 		It("reports more than one Helm chart resource", func() {
 			d := helmDeployment()
-			d.Spec.Component.Resources = append(d.Spec.Component.Resources, d.Spec.Component.Resources[0])
-			d.Spec.Component.Resources[1].Name = "b"
+			d.Spec.Component.Descriptor.Component.Resources = append(
+				d.Spec.Component.Descriptor.Component.Resources,
+				d.Spec.Component.Descriptor.Component.Resources[0],
+			)
+			d.Spec.Component.Descriptor.Component.Resources[1].Name = "b"
 			cl := newClient(d)
 
 			key := client.ObjectKeyFromObject(d)
@@ -332,7 +355,7 @@ var _ = Describe("Stalled condition on ArtifactDeployments", func() {
 	})
 
 	It("pairs a duplicate deployment result stall with Ready=False from the real status updaters", func() {
-		d := newDeployment(internal.ArtifactTypeHelm, ocmResourceTypeHelmChart, rawHelmOCIContent())
+		d := newDeployment(internal.ArtifactTypeHelm, ocmResourceTypeHelmChart, []byte(`{"type":"ociArtifact","imageReference":"host.example.com/charts/podinfo:6.9.1"}`))
 		d.Status.Conditions = []metav1.Condition{
 			condition(konfidencev1alpha1.ArtifactFetchedCondition, metav1.ConditionTrue, "Fetched"),
 			condition(konfidencev1alpha1.ArtifactDeployedCondition, metav1.ConditionTrue, "Deployed"),
@@ -372,9 +395,8 @@ var _ = Describe("Stalled condition on ArtifactDeployments", func() {
 		Expect(ready.Status).To(Equal(metav1.ConditionFalse))
 		Expect(ready.Reason).To(Equal(konfidencev1alpha1.ArtifactDeploymentStalledReasonDeploymentResultNotUnique))
 	})
-
-	It("reports a Flux stall on a Ready deployment and sets Ready=False", func() {
-		d := newDeployment(internal.ArtifactTypeHelm, ocmResourceTypeHelmChart, rawHelmOCIContent())
+	It("reports a Flux stall on a Ready deployment and keeps it Ready", func() {
+		d := newDeployment(internal.ArtifactTypeHelm, ocmResourceTypeHelmChart, []byte(`{"type":"ociArtifact","imageReference":"host.example.com/charts/podinfo:6.9.1"}`))
 		d.Status.Conditions = []metav1.Condition{
 			condition(konfidencev1alpha1.ArtifactFetchedCondition, metav1.ConditionTrue, "Fetched"),
 			condition(konfidencev1alpha1.ArtifactDeployedCondition, metav1.ConditionTrue, "Deployed"),
@@ -405,7 +427,7 @@ var _ = Describe("Stalled condition on ArtifactDeployments", func() {
 	})
 
 	It("keeps a duplicate deployment result stall while Flux reports the deployment in progress", func() {
-		d := newDeployment(internal.ArtifactTypeKustomize, ocmResourceTypeKustomize, rawKustomizeOCIContent())
+		d := newDeployment(internal.ArtifactTypeKustomize, ocmResourceTypeKustomize, []byte(`{"type":"ociArtifact","imageReference":"host.example.com/kustomize/podinfo:v0.1.0"}`))
 		d.Status.Conditions = []metav1.Condition{
 			condition(konfidencev1alpha1.ArtifactDeployedCondition, metav1.ConditionUnknown, "Progressing"),
 			condition(konfidencev1alpha1.DeploymentResultCreatedCondition, metav1.ConditionFalse,
@@ -434,8 +456,9 @@ var _ = Describe("Stalled condition on ArtifactDeployments", func() {
 	})
 
 	Context("Kustomize", func() {
+		kustomizeOCIAccessJSON := []byte(`{"type":"ociArtifact","imageReference":"host.example.com/kustomize/podinfo:v0.1.0"}`)
 		kustomizeDeployment := func() *konfidencev1alpha1.ArtifactDeployment {
-			return newDeployment(internal.ArtifactTypeKustomize, ocmResourceTypeKustomize, rawKustomizeOCIContent())
+			return newDeployment(internal.ArtifactTypeKustomize, ocmResourceTypeKustomize, kustomizeOCIAccessJSON)
 		}
 
 		It("mirrors a Stalled Kustomization with Flux's message", func() {
@@ -462,7 +485,7 @@ var _ = Describe("Stalled condition on ArtifactDeployments", func() {
 		})
 
 		It("reports a Kustomize resource that cannot be mapped", func() {
-			d := newDeployment(internal.ArtifactTypeKustomize, ocmResourceTypeKustomize, runtime.RawExtension{Raw: []byte(`{}`)})
+			d := newDeployment(internal.ArtifactTypeKustomize, ocmResourceTypeKustomize, []byte(`{}`))
 			cl := newClient(d)
 			drMock.EXPECT().MutateStatus(gomock.Any(), gomock.Any()).Return(nil)
 

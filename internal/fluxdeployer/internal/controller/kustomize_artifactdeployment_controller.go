@@ -12,6 +12,8 @@ import (
 	deploymenttarget "github.com/konfidence-project/konfidence/pkg/deployer/deploymenttarget"
 	"github.com/konfidence-project/kubernetes-landscape-orchestrator/internal"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+
+	descv2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -69,8 +71,12 @@ func (r *KustomizeArtifactDeploymentReconciler) Reconcile(ctx context.Context, r
 	patch := client.MergeFrom(originalDeployment)
 
 	// reconcile the single OCM resource of type "kustomize"; reject spec with multiple matches
-	var matches []konfidencev1alpha1.OCMResource
-	for _, ocmResource := range deployment.Spec.Component.Resources {
+	descriptor, err := konfidencev1alpha1.DescriptorFromComponent(deployment.Spec.Component)
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("failed to decode OCM descriptor: %w", err)
+	}
+	var matches []descv2.Resource
+	for _, ocmResource := range descriptor.Component.Resources {
 		if ocmResource.Type == ocmResourceTypeKustomize {
 			matches = append(matches, ocmResource)
 		}

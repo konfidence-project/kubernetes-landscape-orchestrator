@@ -13,15 +13,18 @@ import (
 	fluxmocks "github.com/konfidence-project/kubernetes-landscape-orchestrator/internal/fluxdeployer/internal/fluxcd/mocks"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	descv2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
+	descruntime "ocm.software/open-component-model/bindings/go/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
-func rawKustomizeOCIContent() runtime.RawExtension {
-	return runtime.RawExtension{Raw: []byte(`{"type":"ociArtifact","imageReference":"host.example.com/kustomize/podinfo:v0.1.0"}`)}
+func rawKustomizeOCIAccess() *descruntime.Raw {
+	const data = `{"type":"ociArtifact","imageReference":"host.example.com/kustomize/podinfo:v0.1.0"}`
+	typ, _ := descruntime.TypeFromString("ociArtifact")
+	return &descruntime.Raw{Type: typ, Data: []byte(data)}
 }
 
 var _ = Describe("KustomizeArtifactDeployment Controller", func() { //nolint:dupl
@@ -47,14 +50,18 @@ var _ = Describe("KustomizeArtifactDeployment Controller", func() { //nolint:dup
 		mockCtrl.Finish()
 	})
 
-	newFixture := func(name string, resources []konfidencev1alpha1.OCMResource) (*KustomizeArtifactDeploymentReconciler, client.Client, *konfidencev1alpha1.ArtifactDeployment) { //nolint:lll
+	newFixture := func(name string, resources []descv2.Resource) (*KustomizeArtifactDeploymentReconciler, client.Client, *konfidencev1alpha1.ArtifactDeployment) { //nolint:lll
 		d := &konfidencev1alpha1.ArtifactDeployment{
 			Name:       name,
 			Namespace:  "default",
 			Generation: 3,
 			Spec: konfidencev1alpha1.ArtifactDeploymentSpec{
 				ArtifactType: internal.ArtifactTypeKustomize,
-				Component:    konfidencev1alpha1.OCMComponent{Resources: resources},
+				Component: konfidencev1alpha1.OCMComponent{
+					Descriptor: descv2.Descriptor{
+						Component: descv2.Component{Resources: resources},
+					},
+				},
 			},
 		}
 		cl := fake.NewClientBuilder().
@@ -73,11 +80,11 @@ var _ = Describe("KustomizeArtifactDeployment Controller", func() { //nolint:dup
 	}
 
 	Context("When the deployment contains multiple kustomize resources", func() {
-		It("patches Stalled and Ready=False with reason ResourceInvalid, returns an error, and never calls the sub-reconcilers", func() {
-			r, cl, d := newFixture("multi-kustomize", []konfidencev1alpha1.OCMResource{
-				{Name: "a", Type: ocmResourceTypeKustomize, Content: rawKustomizeOCIContent()},
-				{Name: "b", Type: ocmResourceTypeKustomize, Content: rawKustomizeOCIContent()},
-				{Name: "c", Type: "other"}, //nolint:goconst
+		It("patches Ready=False with reason MultipleKustomizeResources, returns an error, and never calls the sub-reconcilers", func() {
+			r, cl, d := newFixture("multi-kustomize", []descv2.Resource{
+				{ElementMeta: descv2.ElementMeta{Name: "a"}, Type: ocmResourceTypeKustomize, Access: rawKustomizeOCIAccess()},
+				{ElementMeta: descv2.ElementMeta{Name: "b"}, Type: ocmResourceTypeKustomize, Access: rawKustomizeOCIAccess()},
+				{ElementMeta: descv2.ElementMeta{Name: "c"}, Type: "other"}, //nolint:goconst
 			})
 
 			_, err := r.Reconcile(ctx, ctrl.Request{
@@ -101,9 +108,9 @@ var _ = Describe("KustomizeArtifactDeployment Controller", func() { //nolint:dup
 
 	Context("When the deployment contains exactly one kustomize resource", func() {
 		It("invokes OCIRepository, Kustomization, and status updaters, resulting in Ready=True", func() {
-			r, cl, d := newFixture("single-kustomize", []konfidencev1alpha1.OCMResource{
-				{Name: "a", Type: ocmResourceTypeKustomize, Content: rawKustomizeOCIContent()},
-				{Name: "b", Type: "other"}, //nolint:goconst
+			r, cl, d := newFixture("single-kustomize", []descv2.Resource{
+				{ElementMeta: descv2.ElementMeta{Name: "a"}, Type: ocmResourceTypeKustomize, Access: rawKustomizeOCIAccess()},
+				{ElementMeta: descv2.ElementMeta{Name: "b"}, Type: "other"}, //nolint:goconst
 			})
 
 			ociMock.EXPECT().Reconcile(gomock.Any(), gomock.Any(), gomock.Any()).Return(true, nil).Times(1)
