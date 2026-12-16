@@ -20,6 +20,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	descv2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
+	descruntime "ocm.software/open-component-model/bindings/go/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -35,8 +37,10 @@ func newTestScheme() *runtime.Scheme {
 	return s
 }
 
-func rawHelmOCIContent() runtime.RawExtension {
-	return runtime.RawExtension{Raw: []byte(`{"type":"ociArtifact","imageReference":"host.example.com/charts/podinfo:6.9.1"}`)}
+func rawHelmOCIAccess() *descruntime.Raw {
+	const data = `{"type":"ociArtifact","imageReference":"host.example.com/charts/podinfo:6.9.1"}`
+	typ, _ := descruntime.TypeFromString("ociArtifact")
+	return &descruntime.Raw{Type: typ, Data: []byte(data)}
 }
 
 // setReadyTrue is a DoAndReturn stand-in for the real ReadyConditionStatusUpdater — it flips the Ready condition to True.
@@ -75,14 +79,18 @@ var _ = Describe("HelmArtifactDeployment Controller", func() { //nolint:dupl
 		mockCtrl.Finish()
 	})
 
-	newFixture := func(name string, resources []konfidencev1alpha1.OCMResource) (*HelmArtifactDeploymentReconciler, client.Client, *konfidencev1alpha1.ArtifactDeployment) { //nolint:lll
+	newFixture := func(name string, resources []descv2.Resource) (*HelmArtifactDeploymentReconciler, client.Client, *konfidencev1alpha1.ArtifactDeployment) { //nolint:lll
 		d := &konfidencev1alpha1.ArtifactDeployment{
 			Name:       name,
 			Namespace:  "default",
 			Generation: 3,
 			Spec: konfidencev1alpha1.ArtifactDeploymentSpec{
 				ArtifactType: internal.ArtifactTypeHelm,
-				Component:    konfidencev1alpha1.OCMComponent{Resources: resources},
+				Component: konfidencev1alpha1.OCMComponent{
+					Descriptor: descv2.Descriptor{
+						Component: descv2.Component{Resources: resources},
+					},
+				},
 			},
 		}
 		cl := fake.NewClientBuilder().
@@ -101,11 +109,11 @@ var _ = Describe("HelmArtifactDeployment Controller", func() { //nolint:dupl
 	}
 
 	Context("When the deployment contains multiple helmChart resources", func() {
-		It("patches Stalled and Ready=False with reason ResourceInvalid, returns an error, and never calls the sub-reconcilers", func() {
-			r, cl, d := newFixture("multi-helm", []konfidencev1alpha1.OCMResource{
-				{Name: "a", Type: ocmResourceTypeHelmChart, Content: rawHelmOCIContent()},
-				{Name: "b", Type: ocmResourceTypeHelmChart, Content: rawHelmOCIContent()},
-				{Name: "c", Type: "other"}, //nolint:goconst
+		It("patches Ready=False with reason MultipleHelmChartResources, returns an error, and never calls the sub-reconcilers", func() {
+			r, cl, d := newFixture("multi-helm", []descv2.Resource{
+				{ElementMeta: descv2.ElementMeta{Name: "a"}, Type: ocmResourceTypeHelmChart, Access: rawHelmOCIAccess()},
+				{ElementMeta: descv2.ElementMeta{Name: "b"}, Type: ocmResourceTypeHelmChart, Access: rawHelmOCIAccess()},
+				{ElementMeta: descv2.ElementMeta{Name: "c"}, Type: "other"}, //nolint:goconst
 			})
 
 			_, err := r.Reconcile(ctx, ctrl.Request{
@@ -129,9 +137,9 @@ var _ = Describe("HelmArtifactDeployment Controller", func() { //nolint:dupl
 
 	Context("When the deployment contains exactly one helmChart resource", func() {
 		It("invokes both Flux reconcilers and the status updaters, resulting in Ready=True", func() {
-			r, cl, d := newFixture("single-helm", []konfidencev1alpha1.OCMResource{
-				{Name: "a", Type: ocmResourceTypeHelmChart, Content: rawHelmOCIContent()},
-				{Name: "b", Type: "other"}, //nolint:goconst
+			r, cl, d := newFixture("single-helm", []descv2.Resource{
+				{ElementMeta: descv2.ElementMeta{Name: "a"}, Type: ocmResourceTypeHelmChart, Access: rawHelmOCIAccess()},
+				{ElementMeta: descv2.ElementMeta{Name: "b"}, Type: "other"}, //nolint:goconst
 			})
 
 			repoMock.EXPECT().Reconcile(gomock.Any(), gomock.Any(), gomock.Any()).Return(true, nil).Times(1)
