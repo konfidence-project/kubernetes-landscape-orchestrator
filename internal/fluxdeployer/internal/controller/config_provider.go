@@ -7,6 +7,7 @@ import (
 
 	konfidencev1alpha1 "github.com/konfidence-project/konfidence/api/v1alpha1"
 	targethelpers "github.com/konfidence-project/konfidence/pkg/deployer/deploymenttarget"
+	"github.com/konfidence-project/kubernetes-landscape-orchestrator/internal/deploymenttarget"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
@@ -46,18 +47,18 @@ func (r *ConfigProvider) GetKubeConfigRef(ctx context.Context, landscape, artifa
 	if err != nil {
 		return nil, err
 	}
-	params := target.Spec.Parameters
-	if params == nil {
+	secretRef, err := deploymenttarget.KubeconfigSecretRef(target)
+	if err != nil {
+		return nil, fmt.Errorf("DeploymentTarget %q has invalid KLO kubeconfig parameters: %w", target.Name, err)
+	}
+	if secretRef == nil {
 		logger.Info("using local DeploymentTarget", "name", target.Name)
 		return nil, nil
 	}
-	if params.APIGroup != "" || params.Kind != "Secret" || params.Name == "" {
-		return nil, fmt.Errorf("DeploymentTarget %q has invalid KLO kubeconfig parameters", target.Name)
-	}
 
-	logger.Info("using remote DeploymentTarget", "name", target.Name, "secret", params.Name)
+	logger.Info("using remote DeploymentTarget", "name", target.Name, "secret", secretRef.Name)
 	return &fluxmeta.KubeConfigReference{
-		SecretRef: &fluxmeta.SecretKeyReference{Name: params.Name},
+		SecretRef: &fluxmeta.SecretKeyReference{Name: secretRef.Name},
 	}, nil
 }
 

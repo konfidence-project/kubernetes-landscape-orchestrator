@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	konfidencev1alpha1 "github.com/konfidence-project/konfidence/api/v1alpha1"
+	targethelpers "github.com/konfidence-project/konfidence/pkg/deployer/deploymenttarget"
 	"github.com/konfidence-project/kubernetes-landscape-orchestrator/internal/fluxdeployer/internal/fluxcd/utils"
 	"github.com/konfidence-project/kubernetes-landscape-orchestrator/pkg/deploymentresult"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -23,8 +24,15 @@ import (
 // manifests resolves it.
 var errDeploymentResultNotUnique = errors.New("deployment result (name, type) is not unique")
 
+const deploymentResultDiscoveryFailed = "DeploymentResultDiscoveryFailed"
+
+type DeploymentTargetClientProvider interface {
+	ClientForTarget(context.Context, *konfidencev1alpha1.DeploymentTarget) (client.Client, error)
+}
+
 type DeploymentResultStatusUpdater struct {
-	client.Client
+	Client         client.Client
+	ClientProvider DeploymentTargetClientProvider
 }
 
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch
@@ -36,6 +44,7 @@ func (d *DeploymentResultStatusUpdater) MutateStatus(ctx context.Context, deploy
 	// detect exposable services of flux deployment by label
 	serviceList, err := d.fetchExposableServices(ctx, deployment)
 	if err != nil {
+		setDeploymentResultFailure(deployment, deploymentResultDiscoveryFailed, err.Error())
 		return err
 	}
 
@@ -50,6 +59,7 @@ func (d *DeploymentResultStatusUpdater) MutateStatus(ctx context.Context, deploy
 		return err
 	}
 	if err != nil {
+		setDeploymentResultFailure(deployment, deploymentResultDiscoveryFailed, err.Error())
 		return err
 	}
 
@@ -66,9 +76,13 @@ func (d *DeploymentResultStatusUpdater) MutateStatus(ctx context.Context, deploy
 	return nil
 }
 
-// setDeploymentResultFailure withdraws the published results. Ready and Stalled follow from the reason.
+// setDeploymentResultFailure withdraws readiness. Discovery failures may be
+// transient: retain the last published results until the target is reachable
+// again. Invalid results, on the other hand, must not remain published.
 func setDeploymentResultFailure(deployment *konfidencev1alpha1.ArtifactDeployment, reason, message string) {
-	deployment.Status.DeploymentResults = nil
+	if reason != deploymentResultDiscoveryFailed {
+		deployment.Status.DeploymentResults = nil
+	}
 	meta.SetStatusCondition(&deployment.Status.Conditions, metav1.Condition{
 		Type:               konfidencev1alpha1.DeploymentResultCreatedCondition,
 		Status:             metav1.ConditionFalse,
@@ -90,8 +104,17 @@ func (s *DeploymentResultStatusUpdater) fetchExposableServices(
 		return nil, fmt.Errorf("failed to create Selector: %w", err)
 	}
 
+	target, err := targethelpers.FindReady(ctx, s.Client, deployment.Namespace, deployment.ArtifactType())
+	if err != nil {
+		return nil, fmt.Errorf("find ready DeploymentTarget for deployment results: %w", err)
+	}
+	targetClient, err := s.ClientProvider.ClientForTarget(ctx, target)
+	if err != nil {
+		return nil, fmt.Errorf("get client for DeploymentTarget %s/%s: %w", target.Namespace, target.Name, err)
+	}
+
 	serviceList := &corev1.ServiceList{}
-	if err := s.List(ctx, serviceList, client.InNamespace(deployment.Namespace), client.MatchingLabelsSelector{Selector: serviceSelector}); err != nil {
+	if err := targetClient.List(ctx, serviceList, client.InNamespace(deployment.Namespace), client.MatchingLabelsSelector{Selector: serviceSelector}); err != nil {
 		return nil, fmt.Errorf("failed to list services by label selector: %w", err)
 	}
 	return serviceList, nil

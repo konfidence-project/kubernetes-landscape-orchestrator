@@ -21,7 +21,7 @@ const OperatorFlagName = "DeploymentTarget"
 // validate accepts empty parameters for local deployment. Any configured
 // parameters must identify a Secret containing a valid kubeconfig.
 func validate(ctx context.Context, c client.Reader, dt *konfidencev1alpha1.DeploymentTarget) (dpltarget.ValidationResult, error) {
-	secretKey, err := kubeconfigSecretRef(dt)
+	secretKey, err := KubeconfigSecretRef(dt)
 	if err != nil {
 		return dpltarget.ValidationFailure(err.Error()), nil
 	}
