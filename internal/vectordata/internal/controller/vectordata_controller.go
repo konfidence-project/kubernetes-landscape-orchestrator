@@ -281,7 +281,10 @@ func (r *VectorDataReconciler) handleDeletion(ctx context.Context, vd *konfidenc
 		return ctrl.Result{}, err
 	}
 	if len(targets) != len(artifactTypes) {
-		return ctrl.Result{}, fmt.Errorf("cannot delete VectorData %s: a supported artifact type has no Ready DeploymentTarget; finalizer retained for manual recovery", vd.Name)
+		return ctrl.Result{}, fmt.Errorf(
+			"cannot delete VectorData %s: a supported artifact type has no Ready DeploymentTarget; finalizer retained for manual recovery",
+			vd.Name,
+		)
 	}
 	destinations := uniqueDestinations(targets)
 	cmName := ConfigMapPrefix + vd.Name

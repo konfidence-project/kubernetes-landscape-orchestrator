@@ -14,7 +14,11 @@ import (
 
 // desiredDestinations selects current targets only. Target or Secret changes may
 // leave copies on the former cluster; they are not tracked or cleaned up here.
-func desiredDestinations(ctx context.Context, local client.Client, vd *konfidencev1alpha1.VectorData) (map[konfidencev1alpha1.ArtifactType]*konfidencev1alpha1.DeploymentTarget, error) {
+func desiredDestinations(
+	ctx context.Context,
+	local client.Client,
+	vd *konfidencev1alpha1.VectorData,
+) (map[konfidencev1alpha1.ArtifactType]*konfidencev1alpha1.DeploymentTarget, error) {
 	list := &konfidencev1alpha1.DeploymentTargetList{}
 	if err := local.List(ctx, list, client.InNamespace(vd.Namespace)); err != nil {
 		return nil, fmt.Errorf("list DeploymentTargets: %w", err)
