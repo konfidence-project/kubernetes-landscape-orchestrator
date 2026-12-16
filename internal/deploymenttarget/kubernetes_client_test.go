@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	konfidencev1alpha1 "github.com/konfidence-project/konfidence/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
@@ -317,17 +318,16 @@ func TestKubernetesClientProviderConcurrentRefresh(t *testing.T) {
 	const callers = 12
 	ref := types.NamespacedName{Namespace: "ns", Name: secretName}
 	target := targetForSecret(ref)
-	readEntered, releaseRead := make(chan struct{}), make(chan struct{})
-	var reads, activeReads atomic.Int32
+	readEntered, releaseRead, allReads := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var reads atomic.Int32
 	reader := &testReader{get: func(_ context.Context, _ client.ObjectKey, obj client.Object) error {
-		if activeReads.Add(1) != 1 {
-			t.Error("concurrent Secret reads")
-		}
-		defer activeReads.Add(-1)
 		read := reads.Add(1)
 		if read == 2 {
 			close(readEntered)
 			<-releaseRead
+		}
+		if read == callers+1 {
+			close(allReads)
 		}
 		secret := configSecret()
 		if read > 1 {
@@ -361,8 +361,12 @@ func TestKubernetesClientProviderConcurrentRefresh(t *testing.T) {
 	ready.Wait()
 	close(start)
 	<-readEntered
-	if got := reads.Load(); got != 2 {
-		t.Errorf("got %d Secret reads while the refresh read was blocked; want 2", got)
+	select {
+	case <-allReads:
+		// Other callers must not wait behind the blocked Secret read.
+	case <-time.After(5 * time.Second):
+		close(releaseRead)
+		t.Fatal("Secret reads serialized behind a blocked request")
 	}
 	close(releaseRead)
 	done.Wait()
@@ -380,5 +384,55 @@ func TestKubernetesClientProviderConcurrentRefresh(t *testing.T) {
 	}
 	if got, err := p.ClientForTarget(t.Context(), target); err != nil || got != first {
 		t.Fatalf("ClientForTarget did not reuse the replacement: client=%v, err=%v", got, err)
+	}
+}
+
+func TestKubernetesClientProviderStaleReadCannotReplaceNewClient(t *testing.T) {
+	ref := types.NamespacedName{Namespace: "ns", Name: secretName}
+	target := targetForSecret(ref)
+	blocked, release := make(chan struct{}), make(chan struct{})
+	var reads atomic.Int32
+	p := providerForTest(t, &testReader{get: func(_ context.Context, _ client.ObjectKey, obj client.Object) error {
+		read := reads.Add(1)
+		secret := configSecret()
+		if read == 1 {
+			close(blocked)
+			<-release
+		} else {
+			secret.ResourceVersion = "2"
+		}
+		*obj.(*corev1.Secret) = *secret
+		return nil
+	}})
+	olderResult := make(chan client.Client, 1)
+	olderError := make(chan error, 1)
+	go func() {
+		c, err := p.ClientForTarget(context.Background(), target)
+		olderResult <- c
+		olderError <- err
+	}()
+	<-blocked
+	newer, err := p.ClientForTarget(t.Context(), target)
+	if err != nil {
+		close(release)
+		t.Fatal(err)
+	}
+	close(release)
+	if older := <-olderResult; older != newer || <-olderError != nil {
+		t.Fatal("stale read replaced the newer cached client")
+	}
+	if p.cache[ref].resourceVersion != "2" {
+		t.Fatal("cache reverted to an older Secret")
+	}
+}
+
+func TestKubernetesClientProviderRemoteTimeout(t *testing.T) {
+	secret := configSecret()
+	config, err := restConfigFromSecret(secret, types.NamespacedName{Namespace: "ns", Name: secretName})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.Timeout != remoteClientTimeout || config.Timeout <= 0 {
+		t.Fatalf("remote client timeout = %s, want %s", config.Timeout, remoteClientTimeout)
 	}
 }

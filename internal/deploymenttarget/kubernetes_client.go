@@ -5,14 +5,20 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	konfidencev1alpha1 "github.com/konfidence-project/konfidence/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
+
+// Bound requests to an unresponsive remote API server.
+const remoteClientTimeout = 30 * time.Second
 
 // KubernetesClientProvider supplies local and remote clients for selected DeploymentTargets.
 type KubernetesClientProvider struct {
@@ -20,6 +26,7 @@ type KubernetesClientProvider struct {
 	reader client.Reader
 	scheme *runtime.Scheme
 	mu     sync.Mutex
+	reads  atomic.Uint64
 	cache  map[types.NamespacedName]runtimeClientCacheEntry
 }
 
@@ -27,6 +34,7 @@ type runtimeClientCacheEntry struct {
 	uid             types.UID
 	resourceVersion string
 	client          client.Client
+	readOrder       uint64
 }
 
 // NewKubernetesClientProvider uses the local client's scheme for remote clients.
@@ -71,41 +79,65 @@ func (p *KubernetesClientProvider) ClientForTarget(
 	}
 	secretRef := *ref
 
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
+	// Reading a Secret can block on the API server. Never hold the cache lock
+	// while performing network I/O or constructing a client.
+	readOrder := p.reads.Add(1)
 	secret := &corev1.Secret{}
 	if err := p.reader.Get(ctx, secretRef, secret); err != nil {
 		return nil, fmt.Errorf("get kubeconfig secret %s: %w", secretRef, err)
 	}
 
+	p.mu.Lock()
 	if entry, ok := p.cache[secretRef]; ok &&
 		entry.uid == secret.UID && entry.resourceVersion == secret.ResourceVersion {
+		p.mu.Unlock()
 		return entry.client, nil
 	}
-
-	kubeconfigBytes, err := kubeconfigFromSecret(secret)
-	if err != nil {
-		return nil, fmt.Errorf("read kubeconfig from secret %s: %w", secretRef, err)
+	// An older read must not replace a client installed by a newer request.
+	if entry, ok := p.cache[secretRef]; ok && entry.readOrder > readOrder {
+		p.mu.Unlock()
+		return entry.client, nil
 	}
+	p.mu.Unlock()
 
-	config, err := clientcmd.RESTConfigFromKubeConfig(kubeconfigBytes)
+	config, err := restConfigFromSecret(secret, secretRef)
 	if err != nil {
-		// Parse errors may contain kubeconfig data, including credentials.
-		return nil, fmt.Errorf("invalid kubeconfig in secret %s", secretRef)
+		return nil, err
 	}
-
 	remoteClient, err := client.New(config, client.Options{Scheme: p.scheme})
 	if err != nil {
 		return nil, fmt.Errorf("build runtime client for secret %s: %w", secretRef, err)
 	}
 
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if entry, ok := p.cache[secretRef]; ok {
+		if entry.readOrder > readOrder ||
+			(entry.uid == secret.UID && entry.resourceVersion == secret.ResourceVersion) {
+			return entry.client, nil
+		}
+	}
 	p.cache[secretRef] = runtimeClientCacheEntry{
 		uid:             secret.UID,
 		resourceVersion: secret.ResourceVersion,
 		client:          remoteClient,
+		readOrder:       readOrder,
 	}
 	return remoteClient, nil
+}
+
+func restConfigFromSecret(secret *corev1.Secret, ref types.NamespacedName) (*rest.Config, error) {
+	kubeconfigBytes, err := kubeconfigFromSecret(secret)
+	if err != nil {
+		return nil, fmt.Errorf("read kubeconfig from secret %s: %w", ref, err)
+	}
+	config, err := clientcmd.RESTConfigFromKubeConfig(kubeconfigBytes)
+	if err != nil {
+		// Parse errors may contain kubeconfig data, including credentials.
+		return nil, fmt.Errorf("invalid kubeconfig in secret %s", ref)
+	}
+	config.Timeout = remoteClientTimeout
+	return config, nil
 }
 
 // kubeconfigSecretRef returns nil for a local target.
