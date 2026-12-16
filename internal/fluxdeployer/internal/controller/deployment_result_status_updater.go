@@ -76,9 +76,13 @@ func (d *DeploymentResultStatusUpdater) MutateStatus(ctx context.Context, deploy
 	return nil
 }
 
-// setDeploymentResultFailure withdraws the published results. Ready and Stalled follow from the reason.
+// setDeploymentResultFailure withdraws readiness. Discovery failures may be
+// transient: retain the last published results until the target is reachable
+// again. Invalid results, on the other hand, must not remain published.
 func setDeploymentResultFailure(deployment *konfidencev1alpha1.ArtifactDeployment, reason, message string) {
-	deployment.Status.DeploymentResults = nil
+	if reason != deploymentResultDiscoveryFailed {
+		deployment.Status.DeploymentResults = nil
+	}
 	meta.SetStatusCondition(&deployment.Status.Conditions, metav1.Condition{
 		Type:               konfidencev1alpha1.DeploymentResultCreatedCondition,
 		Status:             metav1.ConditionFalse,

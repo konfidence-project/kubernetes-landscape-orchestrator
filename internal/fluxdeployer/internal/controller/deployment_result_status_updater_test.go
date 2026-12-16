@@ -467,7 +467,7 @@ func TestDeploymentResultStatusUpdater_DiscoversServicesOnlyOnTarget(t *testing.
 	}
 }
 
-func TestDeploymentResultStatusUpdater_RemoteListFailureWithdrawsResults(t *testing.T) {
+func TestDeploymentResultStatusUpdater_RemoteListFailurePreservesResults(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := konfidencev1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
@@ -496,8 +496,8 @@ func TestDeploymentResultStatusUpdater_RemoteListFailureWithdrawsResults(t *test
 	if err := (&ReadyConditionStatusUpdater{}).MutateStatus(context.Background(), deployment); err != nil {
 		t.Fatal(err)
 	}
-	if len(deployment.Status.DeploymentResults) != 0 {
-		t.Errorf("DeploymentResults: got %d, want none", len(deployment.Status.DeploymentResults))
+	if len(deployment.Status.DeploymentResults) != 1 || deployment.Status.DeploymentResults[0].Name != candidatesResult {
+		t.Errorf("DeploymentResults: got %+v, want the previously published result", deployment.Status.DeploymentResults)
 	}
 	for _, conditionType := range []string{konfidencev1alpha1.DeploymentResultCreatedCondition, konfidencev1alpha1.ArtifactDeploymentReadyCondition} {
 		condition := meta.FindStatusCondition(deployment.Status.Conditions, conditionType)
