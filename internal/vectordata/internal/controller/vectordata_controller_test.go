@@ -9,6 +9,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	konfidencev1alpha1 "github.com/konfidence-project/konfidence/api/v1alpha1"
+	"github.com/konfidence-project/kubernetes-landscape-orchestrator/internal"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -79,9 +80,8 @@ var _ = Describe("VectorData Controller", func() {
 				got := &konfidencev1alpha1.VectorData{}
 				g.Expect(k8sClient.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: "vd-happy"}, got)).To(Succeed())
 				g.Expect(got.Finalizers).To(ContainElement(VectorDataFinalizer))
-				g.Expect(readyCondition(got)).ToNot(BeNil())
-				g.Expect(readyCondition(got).Status).To(Equal(metav1.ConditionTrue))
-				g.Expect(readyCondition(got).Reason).To(Equal(konfidencev1alpha1.VectorDataReasonMaterialized))
+				g.Expect(got.Status.DeployerReports[string(internal.ArtifactTypeHelm)].Ready).To(BeTrue())
+				g.Expect(got.Status.Conditions).To(BeEmpty(), "aggregate readiness belongs to core")
 			}, timeout, interval).Should(Succeed())
 		})
 
@@ -168,9 +168,8 @@ var _ = Describe("VectorData Controller", func() {
 			Eventually(func(g Gomega) {
 				got := &konfidencev1alpha1.VectorData{}
 				g.Expect(k8sClient.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: "vd-collision"}, got)).To(Succeed())
-				g.Expect(readyCondition(got)).ToNot(BeNil())
-				g.Expect(readyCondition(got).Status).To(Equal(metav1.ConditionFalse))
-				g.Expect(readyCondition(got).Reason).To(Equal("RenderFailed"))
+				g.Expect(got.Status.DeployerReports[string(internal.ArtifactTypeHelm)].Ready).To(BeFalse())
+				g.Expect(got.Status.DeployerReports[string(internal.ArtifactTypeHelm)].Reason).To(Equal("RenderFailed"))
 			}, timeout, interval).Should(Succeed())
 
 			Consistently(func() bool {
@@ -197,7 +196,10 @@ func newVectorData(
 	name, featuresJSON, authoredJSON string,
 	results map[string]konfidencev1alpha1.ComponentDeploymentResults,
 ) *konfidencev1alpha1.VectorData {
-	spec := konfidencev1alpha1.VectorDataSpec{DeploymentResults: results}
+	spec := konfidencev1alpha1.VectorDataSpec{
+		DeploymentResults: results,
+		ArtifactTypes:     []konfidencev1alpha1.ArtifactType{internal.ArtifactTypeHelm},
+	}
 	if featuresJSON != "" {
 		spec.Features = &runtime.RawExtension{Raw: json.RawMessage(featuresJSON)}
 	}
@@ -208,13 +210,4 @@ func newVectorData(
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: vectorDataTestNamespace},
 		Spec:       spec,
 	}
-}
-
-func readyCondition(vd *konfidencev1alpha1.VectorData) *metav1.Condition {
-	for i := range vd.Status.Conditions {
-		if vd.Status.Conditions[i].Type == "Ready" {
-			return &vd.Status.Conditions[i]
-		}
-	}
-	return nil
 }

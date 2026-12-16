@@ -25,17 +25,26 @@ type destination struct {
 	Secret string `json:"secret,omitempty"`
 }
 
-func desiredDestinations(ctx context.Context, local client.Client, namespace string) ([]destination, error) {
+func desiredDestinations(ctx context.Context, local client.Client, vd *konfidencev1alpha1.VectorData) (map[konfidencev1alpha1.ArtifactType]destination, error) {
 	list := &konfidencev1alpha1.DeploymentTargetList{}
-	if err := local.List(ctx, list, client.InNamespace(namespace)); err != nil {
+	if err := local.List(ctx, list, client.InNamespace(vd.Namespace)); err != nil {
 		return nil, fmt.Errorf("list DeploymentTargets: %w", err)
 	}
-	found := map[destination]bool{}
+	wanted := make(map[konfidencev1alpha1.ArtifactType]bool, len(vd.Spec.ArtifactTypes))
+	for _, artifactType := range vd.Spec.ArtifactTypes {
+		if _, supported := internal.SupportedArtifactTypes[artifactType]; supported {
+			wanted[artifactType] = true
+		}
+	}
+	found := make(map[konfidencev1alpha1.ArtifactType]destination, len(wanted))
 	for i := range list.Items {
 		target := &list.Items[i]
-		if _, supported := internal.SupportedArtifactTypes[target.Spec.ArtifactType]; !supported ||
+		if !wanted[target.Spec.ArtifactType] ||
 			!meta.IsStatusConditionTrue(target.Status.Conditions, konfidencev1alpha1.DeploymentTargetReadyCondition) {
 			continue
+		}
+		if _, duplicate := found[target.Spec.ArtifactType]; duplicate {
+			return nil, fmt.Errorf("multiple Ready DeploymentTargets for artifact type %s", target.Spec.ArtifactType)
 		}
 		ref, err := deploymenttarget.KubeconfigSecretRef(target)
 		if err != nil {
@@ -45,10 +54,18 @@ func desiredDestinations(ctx context.Context, local client.Client, namespace str
 		if ref != nil {
 			d.Secret = ref.Name
 		}
-		found[d] = true
+		found[target.Spec.ArtifactType] = d
 	}
-	result := make([]destination, 0, len(found))
-	for d := range found {
+	return found, nil
+}
+
+func uniqueDestinations(targets map[konfidencev1alpha1.ArtifactType]destination) []destination {
+	unique := make(map[destination]bool, len(targets))
+	for _, d := range targets {
+		unique[d] = true
+	}
+	result := make([]destination, 0, len(unique))
+	for d := range unique {
 		result = append(result, d)
 	}
 	slices.SortFunc(result, func(a, b destination) int {
@@ -60,7 +77,7 @@ func desiredDestinations(ctx context.Context, local client.Client, namespace str
 		}
 		return 0
 	})
-	return result, nil
+	return result
 }
 
 func recordedDestinations(vd *konfidencev1alpha1.VectorData) ([]destination, error) {

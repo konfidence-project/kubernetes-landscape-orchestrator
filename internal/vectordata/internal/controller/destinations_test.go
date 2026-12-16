@@ -65,6 +65,7 @@ func TestVectorDataMultipleTargetsAndCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	vd := newVectorData("multi-target", `{"enabled":true}`, `null`, nil)
+	vd.Spec.ArtifactTypes = []konfidencev1alpha1.ArtifactType{internal.ArtifactTypeHelm, internal.ArtifactTypeKustomize}
 	local := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(vd).WithObjects(vd,
 		testTarget("helm", internal.ArtifactTypeHelm, "runtime", true),
 		testTarget("kustomize", internal.ArtifactTypeKustomize, "runtime", true),
@@ -94,6 +95,10 @@ func TestVectorDataMultipleTargetsAndCleanup(t *testing.T) {
 	recorded, err := recordedDestinations(got)
 	if err != nil || len(recorded) != 1 || recorded[0].Secret != "runtime" {
 		t.Fatalf("recorded destinations: %v, %v", recorded, err)
+	}
+	if !got.Status.DeployerReports[string(internal.ArtifactTypeHelm)].Ready ||
+		!got.Status.DeployerReports[string(internal.ArtifactTypeKustomize)].Ready {
+		t.Fatalf("missing per-type readiness: %+v", got.Status.DeployerReports)
 	}
 	// Target readiness can change after materialization. Teardown must use the
 	// recorded destination, not the current Ready targets.
@@ -133,9 +138,10 @@ func TestVectorDataAppliesUnfilteredResultsToLocalAndRemote(t *testing.T) {
 	}
 	vd := newVectorData("both-clusters", `{"enabled":true}`, `null`,
 		map[string]konfidencev1alpha1.ComponentDeploymentResults{
-			"example/helm":      {{Name: "helm", Type: httpK8sServiceType}},
-			"example/kustomize": {{Name: "kustomize", Type: httpK8sServiceType}},
+			"example/helm":      {{Name: "helm", Type: httpK8sServiceType, Spec: runtime.RawExtension{Raw: []byte(`{}`)}}},
+			"example/kustomize": {{Name: "kustomize", Type: httpK8sServiceType, Spec: runtime.RawExtension{Raw: []byte(`{}`)}}},
 		})
+	vd.Spec.ArtifactTypes = []konfidencev1alpha1.ArtifactType{internal.ArtifactTypeHelm, internal.ArtifactTypeKustomize}
 	local := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(vd).WithObjects(vd,
 		testTarget("helm-local", internal.ArtifactTypeHelm, "", true),
 		testTarget("kustomize-remote", internal.ArtifactTypeKustomize, "remote", true),
