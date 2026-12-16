@@ -1,8 +1,8 @@
 // Package controller materialises a VectorData CR into an Immutable ConfigMap consumed by the vector-data
 // service (cmd/vectordata).
 //
-// The ConfigMap is written exactly once per VectorData and has no owner-reference (the VectorData may live
-// on a different apiserver). Its single delete path is `handleDeletion`, guarded by the finalizer
+// ConfigMaps have no owner-reference (the VectorData may live on a different apiserver).
+// Their delete path is `handleDeletion`, guarded by the finalizer
 // `konfidence.cloud/vector-data-configmap-cleanup`.
 package controller
 
@@ -10,14 +10,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
+	"time"
 
 	"github.com/go-logr/logr"
 	konfidencev1alpha1 "github.com/konfidence-project/konfidence/api/v1alpha1"
 	pkgctrl "github.com/konfidence-project/konfidence/pkg/controller"
+	"github.com/konfidence-project/kubernetes-landscape-orchestrator/pkg/deploymentresult"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -56,8 +58,13 @@ const (
 
 type VectorDataReconciler struct {
 	client.Client
-	Scheme   *runtime.Scheme
-	Recorder events.EventRecorder
+	Scheme         *runtime.Scheme
+	Recorder       events.EventRecorder
+	ClientProvider deploymentTargetClientProvider
+}
+
+type deploymentTargetClientProvider interface {
+	ClientForTarget(context.Context, *konfidencev1alpha1.DeploymentTarget) (client.Client, error)
 }
 
 // +kubebuilder:rbac:groups=konfidence.cloud,resources=vectordata,verbs=get;list;watch;update;patch
@@ -76,6 +83,10 @@ func (r *VectorDataReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if !vd.DeletionTimestamp.IsZero() {
 		return r.handleDeletion(ctx, vd, log)
 	}
+	artifactTypes := supportedTypes(vd)
+	if len(artifactTypes) == 0 {
+		return ctrl.Result{}, nil // No KLO-owned artifact type in this vector.
+	}
 
 	if !controllerutil.ContainsFinalizer(vd, VectorDataFinalizer) {
 		patch := client.MergeFrom(vd.DeepCopy())
@@ -87,25 +98,25 @@ func (r *VectorDataReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 
 	data, err := renderData(vd)
 	if err != nil {
-		if condErr := r.setReady(ctx, vd, metav1.ConditionFalse, "RenderFailed", err.Error()); condErr != nil {
-			return ctrl.Result{}, condErr
+		if reportErr := r.reportPending(ctx, vd, "RenderFailed", err); reportErr != nil {
+			return ctrl.Result{}, reportErr
 		}
 		return ctrl.Result{}, err
 	}
 
+	targets, err := desiredDestinations(ctx, r.Client, vd)
+	if err != nil {
+		_ = r.reportPending(ctx, vd, "TargetDiscoveryFailed", err)
+		return ctrl.Result{}, err
+	}
+	if len(targets) != len(artifactTypes) {
+		_ = r.reportPending(ctx, vd, "NoReadyDeploymentTarget", fmt.Errorf("a supported artifact type has no Ready DeploymentTarget"))
+		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
+	}
+	destinations := uniqueDestinations(targets)
+
 	cmName := ConfigMapPrefix + vd.Name
 	cmKey := types.NamespacedName{Namespace: vd.Namespace, Name: cmName}
-	existing := &corev1.ConfigMap{}
-	switch err := r.Get(ctx, cmKey, existing); {
-	case err == nil:
-		// ConfigMap already present. Spec is immutable upstream and the CM is Immutable=true — do not touch it.
-		return ctrl.Result{}, r.setReady(ctx, vd, metav1.ConditionTrue, konfidencev1alpha1.VectorDataReasonMaterialized,
-			fmt.Sprintf("ConfigMap %s already present", cmName))
-	case !apierrors.IsNotFound(err):
-		_ = r.setReady(ctx, vd, metav1.ConditionFalse, "ConfigMapGetFailed", err.Error())
-		return ctrl.Result{}, fmt.Errorf("get ConfigMap %s: %w", cmKey, err)
-	}
-
 	immutable := true
 	cm := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
@@ -121,25 +132,88 @@ func (r *VectorDataReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		Data:      data,
 	}
 	// No owner-ref: VectorData may live on a different apiserver. Cleanup is the finalizer's job.
-	if err := r.Create(ctx, cm); err != nil {
-		_ = r.setReady(ctx, vd, metav1.ConditionFalse, "ConfigMapCreateFailed", err.Error())
-		return ctrl.Result{}, fmt.Errorf("create ConfigMap %s: %w", cmKey, err)
+	for _, target := range destinations {
+		targetClient, err := r.ClientProvider.ClientForTarget(ctx, target)
+		if err != nil {
+			_ = r.reportPending(ctx, vd, "TargetClientFailed", err)
+			return ctrl.Result{}, err
+		}
+		existing := &corev1.ConfigMap{}
+		switch err := targetClient.Get(ctx, cmKey, existing); {
+		case err == nil:
+			if existing.Labels[labelVectorDataUID] != string(vd.UID) {
+				err := fmt.Errorf("ConfigMap %s belongs to another VectorData", cmKey)
+				_ = r.reportPending(ctx, vd, "ConfigMapConflict", err)
+				return ctrl.Result{}, err
+			}
+			if existing.Immutable != nil && *existing.Immutable && reflect.DeepEqual(existing.Data, data) && len(existing.BinaryData) == 0 {
+				continue
+			}
+			// A mismatched immutable ConfigMap cannot be updated. Remove only
+			// our own copy and wait for its deletion before recreating it.
+			if err := r.reportPending(ctx, vd, "ConfigMapMismatch", fmt.Errorf("ConfigMap %s does not match the immutable snapshot", cmKey)); err != nil {
+				return ctrl.Result{}, err
+			}
+			if err := targetClient.Delete(ctx, existing); err != nil && !apierrors.IsNotFound(err) {
+				return ctrl.Result{}, fmt.Errorf("delete mismatched ConfigMap %s: %w", cmKey, err)
+			}
+			return ctrl.Result{RequeueAfter: time.Second}, nil
+		case !apierrors.IsNotFound(err):
+			_ = r.reportPending(ctx, vd, "ConfigMapGetFailed", err)
+			return ctrl.Result{}, fmt.Errorf("get ConfigMap %s: %w", cmKey, err)
+		}
+		if err := targetClient.Create(ctx, cm.DeepCopy()); err != nil {
+			_ = r.reportPending(ctx, vd, "ConfigMapCreateFailed", err)
+			return ctrl.Result{}, fmt.Errorf("create ConfigMap %s: %w", cmKey, err)
+		}
+		// Read back from the target API before reporting readiness.
+		created := &corev1.ConfigMap{}
+		if err := targetClient.Get(ctx, cmKey, created); err != nil ||
+			created.Labels[labelVectorDataUID] != string(vd.UID) ||
+			created.Immutable == nil || !*created.Immutable ||
+			!reflect.DeepEqual(created.Data, data) || len(created.BinaryData) != 0 {
+			failure := fmt.Errorf("ConfigMap %s was not verified after creation: %v", cmKey, err)
+			_ = r.reportPending(ctx, vd, "ConfigMapVerificationFailed", failure)
+			return ctrl.Result{}, failure
+		}
 	}
 
-	if err := r.setReady(ctx, vd, metav1.ConditionTrue, konfidencev1alpha1.VectorDataReasonMaterialized,
-		fmt.Sprintf("ConfigMap %s materialized", cmName)); err != nil {
+	if err := r.reportReadiness(ctx, vd, allReady(artifactTypes), konfidencev1alpha1.VectorDataReasonMaterialized,
+		fmt.Sprintf("ConfigMap %s verified on %d runtime clusters", cmName, len(destinations))); err != nil {
 		return ctrl.Result{}, err
 	}
 	r.Recorder.Eventf(vd, nil, corev1.EventTypeNormal, "VectorDataMaterialized", "VectorDataMaterialized",
 		fmt.Sprintf("Materialized ConfigMap %s in namespace %s", cmName, vd.Namespace))
 	log.Info("VectorData materialized", "configMap", cmKey.String())
-	return ctrl.Result{}, nil
+	// Target readiness and cluster selection can change without a VectorData update.
+	return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 }
 
 // renderData maps the runtime-agnostic VectorData.Spec to the data layout the vector configuration service consumes.
 // Star pre-splits the OCM envelope into Spec.Features/Spec.Authored (verbatim RawExtension); we just forward them.
 // DeploymentResults are keyed by artifact component; each CM entry is the JSON array of that component's results.
 func renderData(vd *konfidencev1alpha1.VectorData) (map[string]string, error) {
+	// Only interpret result types understood by this deployer. Different
+	// components cannot claim the same ingress service header.
+	exposed := make(map[string]string)
+	for component, results := range vd.Spec.DeploymentResults {
+		for _, result := range results {
+			if result.Type != deploymentresult.TypeHTTPK8sService {
+				continue
+			}
+			var spec deploymentresult.ServiceSpec
+			if err := json.Unmarshal(result.Spec.Raw, &spec); err != nil {
+				return nil, fmt.Errorf("decode http-k8s-service result %q for %s: %w", result.Name, component, err)
+			}
+			if spec.IngressExposedPortName == "" {
+				continue
+			}
+			if other, exists := exposed[result.Name]; exists && other != component {
+				return nil, fmt.Errorf("components %q and %q expose the same service name %q", other, component, result.Name)
+			}
+			exposed[result.Name] = component
+		}
+	}
 	data := map[string]string{
 		FeaturesConfigKey: rawOrNull(vd.Spec.Features),
 		AuthoredConfigKey: rawOrNull(vd.Spec.Authored),
@@ -201,11 +275,37 @@ func (r *VectorDataReconciler) handleDeletion(ctx context.Context, vd *konfidenc
 	if !controllerutil.ContainsFinalizer(vd, VectorDataFinalizer) {
 		return ctrl.Result{}, nil
 	}
+	artifactTypes := supportedTypes(vd)
+	targets, err := desiredDestinations(ctx, r.Client, vd)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if len(targets) != len(artifactTypes) {
+		return ctrl.Result{}, fmt.Errorf(
+			"cannot delete VectorData %s: a supported artifact type has no Ready DeploymentTarget; finalizer retained for manual recovery",
+			vd.Name,
+		)
+	}
+	destinations := uniqueDestinations(targets)
 	cmName := ConfigMapPrefix + vd.Name
 	cmKey := types.NamespacedName{Namespace: vd.Namespace, Name: cmName}
-	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: cmName, Namespace: vd.Namespace}}
-	if err := r.Delete(ctx, cm); err != nil && !apierrors.IsNotFound(err) {
-		return ctrl.Result{}, fmt.Errorf("delete ConfigMap %s during teardown: %w", cmKey, err)
+	for _, target := range destinations {
+		targetClient, err := r.ClientProvider.ClientForTarget(ctx, target)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		cm := &corev1.ConfigMap{}
+		if err := targetClient.Get(ctx, cmKey, cm); apierrors.IsNotFound(err) {
+			continue
+		} else if err != nil {
+			return ctrl.Result{}, fmt.Errorf("get ConfigMap %s during teardown: %w", cmKey, err)
+		}
+		if cm.Labels[labelVectorDataUID] != string(vd.UID) {
+			continue
+		}
+		if err := targetClient.Delete(ctx, cm); err != nil && !apierrors.IsNotFound(err) {
+			return ctrl.Result{}, fmt.Errorf("delete ConfigMap %s during teardown: %w", cmKey, err)
+		}
 	}
 	log.Info("ConfigMap removed during VectorData teardown", "configMap", cmKey.String())
 
@@ -215,22 +315,6 @@ func (r *VectorDataReconciler) handleDeletion(ctx context.Context, vd *konfidenc
 		return ctrl.Result{}, fmt.Errorf("remove finalizer from VectorData %s/%s: %w", vd.Namespace, vd.Name, err)
 	}
 	return ctrl.Result{}, nil
-}
-
-func (r *VectorDataReconciler) setReady(ctx context.Context, vd *konfidencev1alpha1.VectorData, status metav1.ConditionStatus, reason, message string) error {
-	patch := client.MergeFrom(vd.DeepCopy())
-	meta.SetStatusCondition(&vd.Status.Conditions, metav1.Condition{
-		Type:               konfidencev1alpha1.VectorDataReadyCondition,
-		Status:             status,
-		Reason:             reason,
-		Message:            message,
-		ObservedGeneration: vd.Generation,
-		LastTransitionTime: metav1.Now(),
-	})
-	if err := r.Status().Patch(ctx, vd, patch); err != nil {
-		return fmt.Errorf("patch VectorData status: %w", err)
-	}
-	return nil
 }
 
 func (r *VectorDataReconciler) SetupWithManager(mgr ctrl.Manager, excludedNamespaces pkgctrl.NamespaceExclusions) error {

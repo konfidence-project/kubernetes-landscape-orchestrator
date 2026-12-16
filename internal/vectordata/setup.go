@@ -1,7 +1,8 @@
 // Package vectordata hosts the Kubernetes-runtime implementor for the Konfidence VectorData CRD defined in
 // `github.com/konfidence-project/konfidence/api/v1alpha1`. The Star vector-deployment-controller emits a
 // runtime-agnostic VectorData CR (with the OCM-resolved authored bytes and aggregated DeploymentResults). This
-// package watches those CRs and materialises them as a Kubernetes ConfigMap in the same (landscape) namespace,
+// package watches those CRs and materialises them as a Kubernetes ConfigMap in each Ready Kubernetes runtime
+// cluster selected by the landscape's DeploymentTargets, in the same namespace,
 // using the data layout the in-process `cmd/vectordata` service consumes:
 //
 //   - features.json                                — the authored "features" subset of the OCM envelope.
@@ -16,6 +17,7 @@ package vectordata
 import (
 	"github.com/go-logr/logr"
 	pkgctrl "github.com/konfidence-project/konfidence/pkg/controller"
+	"github.com/konfidence-project/kubernetes-landscape-orchestrator/internal/deploymenttarget"
 	"github.com/konfidence-project/kubernetes-landscape-orchestrator/internal/vectordata/internal/controller"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 )
@@ -24,11 +26,15 @@ import (
 const OperatorFlagName = "VectorData"
 
 // SetupControllers registers the VectorData reconciler with the manager.
-func SetupControllers(mgr manager.Manager, logger logr.Logger, excludedNamespaces pkgctrl.NamespaceExclusions) error {
+func SetupControllers(
+	mgr manager.Manager, logger logr.Logger, clientProvider *deploymenttarget.KubernetesClientProvider,
+	excludedNamespaces pkgctrl.NamespaceExclusions,
+) error {
 	if err := (&controller.VectorDataReconciler{
-		Client:   mgr.GetClient(),
-		Scheme:   mgr.GetScheme(),
-		Recorder: mgr.GetEventRecorder(controller.VectorDataControllerName),
+		Client:         mgr.GetClient(),
+		Scheme:         mgr.GetScheme(),
+		Recorder:       mgr.GetEventRecorder(controller.VectorDataControllerName),
+		ClientProvider: clientProvider,
 	}).SetupWithManager(mgr, excludedNamespaces); err != nil {
 		logger.Error(err, "unable to create controller", "controller", "VectorData")
 		return err

@@ -54,7 +54,7 @@ func startOperator(cmd *cobra.Command, args []string) error {
 			return activationexecution.SetupControllers(mgr, setupLog, clientProvider, excludedNamespaces)
 		},
 		vectordata.OperatorFlagName: func() error {
-			return vectordata.SetupControllers(mgr, setupLog, excludedNamespaces)
+			return vectordata.SetupControllers(mgr, setupLog, clientProvider, excludedNamespaces)
 		},
 		deploymenttarget.OperatorFlagName: func() error {
 			return deploymenttarget.SetupControllers(mgr, setupLog, excludedNamespaces)
