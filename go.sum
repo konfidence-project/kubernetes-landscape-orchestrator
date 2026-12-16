@@ -98,10 +98,13 @@ github.com/joshdk/go-junit v1.0.0 h1:S86cUKIdwBHWwA6xCmFlf3RTLfVXYQfvanM5Uh+K6GE
 github.com/joshdk/go-junit v1.0.0/go.mod h1:TiiV0PqkaNfFXjEiyjWM3XXrhVyCa1K4Zfga6W52ung=
 github.com/json-iterator/go v1.1.12 h1:PV8peI4a0ysnczrg+LtxykD8LfKY9ML6u2jnxaEnrnM=
 github.com/json-iterator/go v1.1.12/go.mod h1:e30LSqwooZae/UwlEbR2852Gd8hjQvJoHmT4TnhNGBo=
+github.com/klauspost/compress v1.20.1 h1:T7kKElXUMXrUJ2E9QhQhxFtcK5rPyLdsGZvdbLMPdiQ=
 github.com/klauspost/compress v1.20.4 h1:dD0v/bvxtjCBqQu6sx1TNWkalEY5lNTIe+HY9w8TeNI=
 github.com/klauspost/compress v1.20.4/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
-github.com/konfidence-project/konfidence v0.0.0-20261207160956-f515929a9759 h1:/i94eA5IUYHumeoTaBUukVXEKxap/WXtpswyyupyjO8=
-github.com/konfidence-project/konfidence v0.0.0-20261207160956-f515929a9759/go.mod h1:GIYi2zY4OPc5ExBUaMzquuv1YckiLRVzvDVi4qEgii4=
+github.com/konfidence-project/konfidence v0.0.0-20261207084814-b28de4ec207e h1:XmLb27kATizR3rpnSDnRbQQfzJC7zrRVwjD+Ky4akGo=
+github.com/konfidence-project/konfidence v0.0.0-20261207084814-b28de4ec207e/go.mod h1:GIYi2zY4OPc5ExBUaMzquuv1YckiLRVzvDVi4qEgii4=
+github.com/konfidence-project/konfidence v0.0.0-20261208131458-88cbd6ed0a8c h1:dZPvgtvJjSb4cpVnfTsK4xPIf9jomXuAsedpy1cm3ZM=
+github.com/konfidence-project/konfidence v0.0.0-20261208131458-88cbd6ed0a8c/go.mod h1:GIYi2zY4OPc5ExBUaMzquuv1YckiLRVzvDVi4qEgii4=
 github.com/kr/pretty v0.3.1 h1:flRD4NNwYAUpkphVc1HcthR4KEIFJ65n8Mw5qdRn3LE=
 github.com/kr/pretty v0.3.1/go.mod h1:hoEshYVHaxMs3cyo3Yncou5ZscifuDolrwPKZanG3xk=
 github.com/kr/text v0.2.0 h1:5Nx0Ya0ZqY2ygV366QzturHI13Jq95ApcVaJBhpS+AY=

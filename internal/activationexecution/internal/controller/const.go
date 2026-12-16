@@ -26,6 +26,9 @@ const (
 	// cluster than the Stage, so owner references cannot be used.
 	stageRouteFinalizer = "konfidence.cloud/gateway-route-cleanup"
 
+	// stageRouteTargetsAnnotation records artifact types whose targets may still hold this Stage's route.
+	stageRouteTargetsAnnotation = "konfidence.cloud/gateway-route-artifact-types"
+
 	// stageRouteNamePrefix prefixes the per-stage HTTPRoute name.
 	stageRouteNamePrefix = "konfidence-stage-"
 

@@ -6,24 +6,22 @@ import (
 
 	konfidencev1alpha1 "github.com/konfidence-project/konfidence/api/v1alpha1"
 	pkgctrl "github.com/konfidence-project/konfidence/pkg/controller"
-	"k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	targethelpers "github.com/konfidence-project/konfidence/pkg/deployer/deploymenttarget"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
-	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
 const StageRouteCleanupControllerName = "kubernetes-stage-route-cleanup-controller"
 
-// StageRouteCleanupReconciler deletes a stage's HTTPRoute when the Stage is deleted. The route may live on a different
-// cluster than the Stage, so its lifecycle is bound to the Stage via a finalizer instead of owner references.
+// StageRouteCleanupReconciler deletes a stage's HTTPRoute when the Stage is deleted.
 type StageRouteCleanupReconciler struct {
 	client.Client
-	Scheme    *runtime.Scheme
-	Landscape *LandscapeClientProvider
+	Scheme         *runtime.Scheme
+	ClientProvider RuntimeClientProvider
 }
 
 // +kubebuilder:rbac:groups=konfidence.cloud,resources=stages,verbs=get;list;watch;update;patch
@@ -40,8 +38,25 @@ func (r *StageRouteCleanupReconciler) Reconcile(ctx context.Context, req ctrl.Re
 		return ctrl.Result{}, nil
 	}
 
-	if err := r.deleteStageRoute(ctx, req.Namespace, stage.Name); err != nil {
+	artifactTypes, err := recordedRouteTargets(stage)
+	if err != nil {
 		return ctrl.Result{}, err
+	}
+	for _, artifactType := range artifactTypes {
+		target, err := targethelpers.FindReady(ctx, r.Client, req.Namespace, artifactType)
+		if apierrors.IsNotFound(err) {
+			continue // An unready or removed target is treated as absent.
+		}
+		if err != nil {
+			return ctrl.Result{}, fmt.Errorf("find DeploymentTarget for %s: %w", artifactType, err)
+		}
+		targetClient, err := r.ClientProvider.ClientForTarget(ctx, target)
+		if err != nil {
+			return ctrl.Result{}, fmt.Errorf("get client for DeploymentTarget %s: %w", target.Name, err)
+		}
+		if err := deleteStageRoute(ctx, targetClient, req.Namespace, stage.Name); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 
 	patch := client.MergeFrom(stage.DeepCopy())
@@ -52,19 +67,6 @@ func (r *StageRouteCleanupReconciler) Reconcile(ctx context.Context, req ctrl.Re
 
 	log.Info("cleaned up stage route", "stage", stage.Name)
 	return ctrl.Result{}, nil
-}
-
-func (r *StageRouteCleanupReconciler) deleteStageRoute(ctx context.Context, namespace, stage string) error {
-	landscapeClient, err := r.Landscape.ClientFor(ctx, namespace)
-	if err != nil {
-		return fmt.Errorf("resolve landscape client for stage %s cleanup: %w", stage, err)
-	}
-
-	route := &gwapiv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Name: StageRouteName(stage), Namespace: namespace}}
-	if err := landscapeClient.Delete(ctx, route); err != nil && !errors.IsNotFound(err) {
-		return fmt.Errorf("delete HTTPRoute for stage %s: %w", stage, err)
-	}
-	return nil
 }
 
 // SetupWithManager sets up the controller with the Manager.
