@@ -2,7 +2,6 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 
@@ -10,22 +9,12 @@ import (
 	"github.com/konfidence-project/kubernetes-landscape-orchestrator/internal"
 	"github.com/konfidence-project/kubernetes-landscape-orchestrator/internal/deploymenttarget"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-const materializedDestinationsAnnotation = "konfidence.cloud/vector-data-destinations"
-
-// A destination is identified by its kubeconfig Secret rather than by artifact type:
-// several types can use the same cluster, and targets may disappear during teardown.
-// Changing a Secret to point at a different cluster is not a supported migration:
-// the original cluster would no longer be reachable through the recorded reference.
-// The empty secret denotes the control-plane cluster.
-type destination struct {
-	Secret string `json:"secret,omitempty"`
-}
-
-func desiredDestinations(ctx context.Context, local client.Client, vd *konfidencev1alpha1.VectorData) (map[konfidencev1alpha1.ArtifactType]destination, error) {
+// desiredDestinations selects current targets only. Target or Secret changes may
+// leave copies on the former cluster; they are not tracked or cleaned up here.
+func desiredDestinations(ctx context.Context, local client.Client, vd *konfidencev1alpha1.VectorData) (map[konfidencev1alpha1.ArtifactType]*konfidencev1alpha1.DeploymentTarget, error) {
 	list := &konfidencev1alpha1.DeploymentTargetList{}
 	if err := local.List(ctx, list, client.InNamespace(vd.Namespace)); err != nil {
 		return nil, fmt.Errorf("list DeploymentTargets: %w", err)
@@ -36,7 +25,7 @@ func desiredDestinations(ctx context.Context, local client.Client, vd *konfidenc
 			wanted[artifactType] = true
 		}
 	}
-	found := make(map[konfidencev1alpha1.ArtifactType]destination, len(wanted))
+	found := make(map[konfidencev1alpha1.ArtifactType]*konfidencev1alpha1.DeploymentTarget, len(wanted))
 	for i := range list.Items {
 		target := &list.Items[i]
 		if !wanted[target.Spec.ArtifactType] ||
@@ -46,61 +35,36 @@ func desiredDestinations(ctx context.Context, local client.Client, vd *konfidenc
 		if _, duplicate := found[target.Spec.ArtifactType]; duplicate {
 			return nil, fmt.Errorf("multiple Ready DeploymentTargets for artifact type %s", target.Spec.ArtifactType)
 		}
-		ref, err := deploymenttarget.KubeconfigSecretRef(target)
-		if err != nil {
+		if _, err := deploymenttarget.KubeconfigSecretRef(target); err != nil {
 			return nil, fmt.Errorf("DeploymentTarget %s: %w", target.Name, err)
 		}
-		d := destination{}
-		if ref != nil {
-			d.Secret = ref.Name
-		}
-		found[target.Spec.ArtifactType] = d
+		found[target.Spec.ArtifactType] = target
 	}
 	return found, nil
 }
 
-func uniqueDestinations(targets map[konfidencev1alpha1.ArtifactType]destination) []destination {
-	unique := make(map[destination]bool, len(targets))
-	for _, d := range targets {
-		unique[d] = true
-	}
-	result := make([]destination, 0, len(unique))
-	for d := range unique {
-		result = append(result, d)
-	}
-	slices.SortFunc(result, func(a, b destination) int {
-		if a.Secret < b.Secret {
-			return -1
+// uniqueDestinations avoids duplicate writes when several artifact types use
+// the same local cluster or the same kubeconfig Secret.
+func uniqueDestinations(targets map[konfidencev1alpha1.ArtifactType]*konfidencev1alpha1.DeploymentTarget) []*konfidencev1alpha1.DeploymentTarget {
+	unique := make(map[string]*konfidencev1alpha1.DeploymentTarget, len(targets))
+	for _, target := range targets {
+		ref, _ := deploymenttarget.KubeconfigSecretRef(target) // validated during selection
+		key := ""
+		if ref != nil {
+			key = ref.String()
 		}
-		if a.Secret > b.Secret {
-			return 1
+		unique[key] = target
+	}
+	keys := slices.Sorted(func(yield func(string) bool) {
+		for key := range unique {
+			if !yield(key) {
+				return
+			}
 		}
-		return 0
 	})
+	result := make([]*konfidencev1alpha1.DeploymentTarget, 0, len(keys))
+	for _, key := range keys {
+		result = append(result, unique[key])
+	}
 	return result
-}
-
-func recordedDestinations(vd *konfidencev1alpha1.VectorData) ([]destination, error) {
-	raw := vd.Annotations[materializedDestinationsAnnotation]
-	if raw == "" {
-		return nil, nil
-	}
-	var result []destination
-	if err := json.Unmarshal([]byte(raw), &result); err != nil {
-		return nil, fmt.Errorf("decode VectorData destinations: %w", err)
-	}
-	return result, nil
-}
-
-func (r *VectorDataReconciler) clientForDestination(ctx context.Context, namespace string, d destination) (client.Client, error) {
-	target := &konfidencev1alpha1.DeploymentTarget{}
-	target.Namespace = namespace
-	if d.Secret != "" {
-		target.Spec.Parameters = &konfidencev1alpha1.Parameters{Kind: "Secret", Name: d.Secret}
-	}
-	c, err := r.ClientProvider.ClientForTarget(ctx, target)
-	if err != nil {
-		return nil, fmt.Errorf("get runtime client for destination %s: %w", types.NamespacedName{Namespace: namespace, Name: d.Secret}, err)
-	}
-	return c, nil
 }

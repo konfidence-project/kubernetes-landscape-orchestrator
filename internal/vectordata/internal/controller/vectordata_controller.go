@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
-	"slices"
 	"strings"
 	"time"
 
@@ -115,29 +114,6 @@ func (r *VectorDataReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 	}
 	destinations := uniqueDestinations(targets)
-	recorded, err := recordedDestinations(vd)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	// Record every destination before remote writes. A partially successful reconcile
-	// must still know where to clean up on deletion.
-	all := append(slices.Clone(recorded), destinations...)
-	slices.SortFunc(all, func(a, b destination) int { return strings.Compare(a.Secret, b.Secret) })
-	all = slices.Compact(all)
-	if !slices.Equal(recorded, all) {
-		raw, err := json.Marshal(all)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		patch := client.MergeFrom(vd.DeepCopy())
-		if vd.Annotations == nil {
-			vd.Annotations = map[string]string{}
-		}
-		vd.Annotations[materializedDestinationsAnnotation] = string(raw)
-		if err := r.Patch(ctx, vd, patch); err != nil {
-			return ctrl.Result{}, fmt.Errorf("record VectorData destinations: %w", err)
-		}
-	}
 
 	cmName := ConfigMapPrefix + vd.Name
 	cmKey := types.NamespacedName{Namespace: vd.Namespace, Name: cmName}
@@ -156,8 +132,8 @@ func (r *VectorDataReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		Data:      data,
 	}
 	// No owner-ref: VectorData may live on a different apiserver. Cleanup is the finalizer's job.
-	for _, d := range destinations {
-		targetClient, err := r.clientForDestination(ctx, vd.Namespace, d)
+	for _, target := range destinations {
+		targetClient, err := r.ClientProvider.ClientForTarget(ctx, target)
 		if err != nil {
 			_ = r.reportPending(ctx, vd, "TargetClientFailed", err)
 			return ctrl.Result{}, err
@@ -299,18 +275,19 @@ func (r *VectorDataReconciler) handleDeletion(ctx context.Context, vd *konfidenc
 	if !controllerutil.ContainsFinalizer(vd, VectorDataFinalizer) {
 		return ctrl.Result{}, nil
 	}
-	cmName := ConfigMapPrefix + vd.Name
-	cmKey := types.NamespacedName{Namespace: vd.Namespace, Name: cmName}
-	destinations, err := recordedDestinations(vd)
+	artifactTypes := supportedTypes(vd)
+	targets, err := desiredDestinations(ctx, r.Client, vd)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	// VectorData predating destination tracking was materialized locally.
-	if vd.Annotations[materializedDestinationsAnnotation] == "" {
-		destinations = []destination{{}}
+	if len(targets) != len(artifactTypes) {
+		return ctrl.Result{}, fmt.Errorf("cannot delete VectorData %s: a supported artifact type has no Ready DeploymentTarget; finalizer retained for manual recovery", vd.Name)
 	}
-	for _, d := range destinations {
-		targetClient, err := r.clientForDestination(ctx, vd.Namespace, d)
+	destinations := uniqueDestinations(targets)
+	cmName := ConfigMapPrefix + vd.Name
+	cmKey := types.NamespacedName{Namespace: vd.Namespace, Name: cmName}
+	for _, target := range destinations {
+		targetClient, err := r.ClientProvider.ClientForTarget(ctx, target)
 		if err != nil {
 			return ctrl.Result{}, err
 		}

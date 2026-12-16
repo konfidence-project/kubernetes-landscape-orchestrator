@@ -23,6 +23,7 @@ import (
 type destinationClients struct {
 	local  client.Client
 	remote client.Client
+	other  client.Client
 	fail   bool
 }
 
@@ -37,6 +38,9 @@ func (p *destinationClients) ClientForTarget(_ context.Context, target *konfiden
 	}
 	if p.fail {
 		return nil, errors.New("remote unavailable")
+	}
+	if p.other != nil && target.Spec.Parameters.Name == "other" {
+		return p.other, nil
 	}
 	return p.remote, nil
 }
@@ -92,16 +96,14 @@ func TestVectorDataMultipleTargetsAndCleanup(t *testing.T) {
 	if err := local.Get(ctx, req.NamespacedName, got); err != nil {
 		t.Fatal(err)
 	}
-	recorded, err := recordedDestinations(got)
-	if err != nil || len(recorded) != 1 || recorded[0].Secret != "runtime" {
-		t.Fatalf("recorded destinations: %v, %v", recorded, err)
+	if len(got.Annotations) != 0 {
+		t.Fatalf("unexpected destination tracking: %v", got.Annotations)
 	}
 	if !got.Status.DeployerReports[string(internal.ArtifactTypeHelm)].Ready ||
 		!got.Status.DeployerReports[string(internal.ArtifactTypeKustomize)].Ready {
 		t.Fatalf("missing per-type readiness: %+v", got.Status.DeployerReports)
 	}
-	// Target readiness can change after materialization. Teardown must use the
-	// recorded destination, not the current Ready targets.
+	// An unavailable current destination keeps deletion pending.
 	if err := local.Delete(ctx, got); err != nil {
 		t.Fatal(err)
 	}
@@ -171,8 +173,87 @@ func TestVectorDataAppliesUnfilteredResultsToLocalAndRemote(t *testing.T) {
 	if err := local.Get(ctx, types.NamespacedName{Namespace: vd.Namespace, Name: vd.Name}, got); err != nil {
 		t.Fatal(err)
 	}
-	destinations, err := recordedDestinations(got)
-	if err != nil || len(destinations) != 2 || destinations[0].Secret != "" || destinations[1].Secret != "remote" {
-		t.Fatalf("destinations: %v, %v", destinations, err)
+	if len(got.Annotations) != 0 {
+		t.Fatalf("unexpected destination tracking: %v", got.Annotations)
+	}
+}
+
+func TestVectorDataUsesCurrentTargetAndKeepsDeletionPendingWithoutIt(t *testing.T) {
+	ctx := context.Background()
+	scheme := runtime.NewScheme()
+	if err := konfidencev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	vd := newVectorData("changed-target", `{"enabled":true}`, `null`, nil)
+	target := testTarget("helm", internal.ArtifactTypeHelm, "runtime", true)
+	local := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(vd).WithObjects(vd, target).Build()
+	first := fake.NewClientBuilder().WithScheme(scheme).Build()
+	second := fake.NewClientBuilder().WithScheme(scheme).Build()
+	r := &VectorDataReconciler{
+		Client: local, ClientProvider: &destinationClients{local: local, remote: first, other: second},
+		Recorder: events.NewFakeRecorder(10),
+	}
+	key := client.ObjectKeyFromObject(vd)
+	req := ctrl.Request{NamespacedName: key}
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	cmKey := types.NamespacedName{Namespace: vd.Namespace, Name: ConfigMapPrefix + vd.Name}
+	if err := first.Get(ctx, cmKey, &corev1.ConfigMap{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := local.Get(ctx, client.ObjectKeyFromObject(target), target); err != nil {
+		t.Fatal(err)
+	}
+	target.Spec.Parameters.Name = "other"
+	if err := local.Update(ctx, target); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.Get(ctx, cmKey, &corev1.ConfigMap{}); err != nil {
+		t.Fatalf("new destination was not reconciled: %v", err)
+	}
+	if err := first.Get(ctx, cmKey, &corev1.ConfigMap{}); err != nil {
+		t.Fatalf("old destination should be left alone: %v", err)
+	}
+	got := &konfidencev1alpha1.VectorData{}
+	if err := local.Get(ctx, key, got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Annotations) != 0 {
+		t.Fatalf("recorded former destination: %v", got.Annotations)
+	}
+	if err := local.Delete(ctx, target); err != nil {
+		t.Fatal(err)
+	}
+	if err := local.Delete(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	if err := local.Get(ctx, key, got); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.handleDeletion(ctx, got, logr.Discard()); err == nil {
+		t.Fatal("expected missing target to block deletion")
+	}
+	if err := local.Get(ctx, key, got); err != nil || !controllerutil.ContainsFinalizer(got, VectorDataFinalizer) {
+		t.Fatalf("finalizer removed without a current target: %v", err)
+	}
+	restored := testTarget("helm", internal.ArtifactTypeHelm, "other", true)
+	if err := local.Create(ctx, restored); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.handleDeletion(ctx, got, logr.Discard()); err != nil {
+		t.Fatal(err)
+	}
+	if !apierrors.IsNotFound(second.Get(ctx, cmKey, &corev1.ConfigMap{})) {
+		t.Fatal("current destination was not cleaned up")
+	}
+	if err := first.Get(ctx, cmKey, &corev1.ConfigMap{}); err != nil {
+		t.Fatalf("former destination should not be cleaned up: %v", err)
 	}
 }
