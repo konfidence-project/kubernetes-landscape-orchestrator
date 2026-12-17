@@ -2,39 +2,51 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
+	"time"
 
 	konfidencev1alpha1 "github.com/konfidence-project/konfidence/api/v1alpha1"
 	pkgctrl "github.com/konfidence-project/konfidence/pkg/controller"
+	targethelpers "github.com/konfidence-project/konfidence/pkg/deployer/deploymenttarget"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/json"
-	"k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 )
 
-const TaskExecutionControllerName = "task-execution-controller"
+const (
+	TaskExecutionControllerName = "task-execution-controller"
+	taskJobFinalizer            = "taskexecution.kubernetes-landscape-orchestrator.konfidence.cloud/job"
+	taskJobUID                  = "taskexecution.kubernetes-landscape-orchestrator.konfidence.cloud/uid"
+	taskPollInterval            = 5 * time.Second
+)
+
+type deploymentTargetClientProvider interface {
+	ClientForTarget(context.Context, *konfidencev1alpha1.DeploymentTarget) (client.Client, error)
+}
 
 // TaskExecutionReconciler reconciles a TaskExecution object
 type TaskExecutionReconciler struct {
 	client.Client
-	Scheme   *runtime.Scheme
-	Recorder events.EventRecorder
+	Recorder       events.EventRecorder
+	ClientProvider deploymentTargetClientProvider
 }
 
 // +kubebuilder:rbac:groups=konfidence.cloud,resources=taskexecutions,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=konfidence.cloud,resources=taskexecutions/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=konfidence.cloud,resources=taskexecutions/finalizers,verbs=update
+// +kubebuilder:rbac:groups=konfidence.cloud,resources=deploymenttargets,verbs=get;list;watch
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=batch,resources=jobs/status,verbs=get
 
@@ -47,29 +59,44 @@ type TaskExecutionReconciler struct {
 // For more details, check Reconcile and its Result here:
 // - https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.21.0/pkg/reconcile
 func (r *TaskExecutionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	log := logf.FromContext(ctx)
-	log.Info("Reconciling taskExecution")
-
 	taskExecution := &konfidencev1alpha1.TaskExecution{}
 	if err := r.Get(ctx, req.NamespacedName, taskExecution); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-
-	originalTaskExecution := taskExecution.DeepCopy()
-	patch := client.MergeFrom(originalTaskExecution)
-	job, err := r.createOrGetJob(ctx, taskExecution)
-	if err != nil {
-		return ctrl.Result{}, err
+	if !taskExecution.DeletionTimestamp.IsZero() {
+		return r.cleanupJob(ctx, taskExecution)
 	}
-
-	finished, jobResult := r.isJobFinished(job)
-	if !finished {
+	if meta.IsStatusConditionTrue(taskExecution.Status.Conditions, konfidencev1alpha1.TaskSucceeded) ||
+		meta.IsStatusConditionTrue(taskExecution.Status.Conditions, konfidencev1alpha1.TaskFailed) {
 		return ctrl.Result{}, nil
 	}
 
+	jobClient, err := r.clientForTask(ctx, taskExecution)
+	if err != nil {
+		return ctrl.Result{}, r.reportFailure(ctx, taskExecution, err)
+	}
+	if !containsFinalizer(taskExecution) {
+		before := taskExecution.DeepCopy()
+		taskExecution.Finalizers = append(taskExecution.Finalizers, taskJobFinalizer)
+		if err := r.Patch(ctx, taskExecution, client.MergeFrom(before)); err != nil {
+			return ctrl.Result{}, fmt.Errorf("add TaskExecution finalizer: %w", err)
+		}
+		return ctrl.Result{RequeueAfter: time.Millisecond}, nil
+	}
+
+	job, err := r.createOrGetJob(ctx, jobClient, taskExecution)
+	if err != nil {
+		return ctrl.Result{}, r.reportFailure(ctx, taskExecution, err)
+	}
+	finished, jobResult := r.isJobFinished(job)
+	if !finished {
+		return ctrl.Result{RequeueAfter: taskPollInterval}, nil
+	}
+
+	originalTaskExecution := taskExecution.DeepCopy()
+	patch := client.MergeFrom(originalTaskExecution)
 	switch jobResult {
 	case batchv1.JobFailed:
-		log.Info(fmt.Sprintf("Job %s failed", job.Name))
 		meta.SetStatusCondition(&taskExecution.Status.Conditions, metav1.Condition{
 			Type:               konfidencev1alpha1.TaskFailed,
 			Status:             metav1.ConditionTrue,
@@ -78,9 +105,7 @@ func (r *TaskExecutionReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 			ObservedGeneration: taskExecution.Generation,
 			LastTransitionTime: metav1.Now(),
 		})
-		log.Info("Task execution failed")
 	case batchv1.JobComplete:
-		log.Info(fmt.Sprintf("Job %s completed successfully", job.Name))
 		meta.SetStatusCondition(&taskExecution.Status.Conditions, metav1.Condition{
 			Type:               konfidencev1alpha1.TaskSucceeded,
 			Status:             metav1.ConditionTrue,
@@ -89,7 +114,6 @@ func (r *TaskExecutionReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 			ObservedGeneration: taskExecution.Generation,
 			LastTransitionTime: metav1.Now(),
 		})
-		log.Info("TaskExecution reconciled")
 	}
 
 	if !reflect.DeepEqual(taskExecution.Status, originalTaskExecution.Status) {
@@ -101,40 +125,123 @@ func (r *TaskExecutionReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	return ctrl.Result{}, nil
 }
 
-func (r *TaskExecutionReconciler) createOrGetJob(ctx context.Context, taskExecution *konfidencev1alpha1.TaskExecution) (*batchv1.Job, error) {
-	log := logf.FromContext(ctx)
-	jobs := &batchv1.JobList{}
-	if err := r.List(ctx, jobs, client.InNamespace(taskExecution.Namespace), client.MatchingFields{taskExecutionOwnerKey: taskExecution.Name}); err != nil {
-		return nil, fmt.Errorf("unable to list jobs: %w", err)
-	}
-
-	if len(jobs.Items) > 1 {
-		return nil, fmt.Errorf("multiple matching jobs found for taskExecution: %s", taskExecution.Name)
-	}
-
-	if len(jobs.Items) == 0 {
-		newJob, err := r.constructJob(taskExecution)
-		if err != nil {
-			return nil, fmt.Errorf("unable to construct job from template: %w", err)
+func containsFinalizer(task *konfidencev1alpha1.TaskExecution) bool {
+	for _, finalizer := range task.Finalizers {
+		if finalizer == taskJobFinalizer {
+			return true
 		}
-		if err = r.Create(ctx, newJob); err != nil {
-			return nil, fmt.Errorf("unable to create job: %w", err)
-		}
-		msg := fmt.Sprintf("Created Job %s for TaskExecution %s", newJob.Name, taskExecution.Name)
-		r.Recorder.Eventf(
-			taskExecution,
-			nil,
-			corev1.EventTypeNormal,
-			"JobCreated",
-			"JobCreated",
-			msg,
-		)
-		log.Info(msg)
-
-		return newJob, nil
-	} else {
-		return &jobs.Items[0], nil
 	}
+	return false
+}
+
+func (r *TaskExecutionReconciler) clientForTask(
+	ctx context.Context, task *konfidencev1alpha1.TaskExecution,
+) (client.Client, error) {
+	if task.Spec.ArtifactType == "" {
+		return nil, errors.New("TaskExecution has no artifactType; cannot select a DeploymentTarget")
+	}
+	target, err := targethelpers.FindReady(ctx, r.Client, task.Namespace, task.Spec.ArtifactType)
+	if err != nil {
+		return nil, fmt.Errorf("find Ready DeploymentTarget for %s: %w", task.Spec.ArtifactType, err)
+	}
+	jobClient, err := r.ClientProvider.ClientForTarget(ctx, target)
+	if err != nil {
+		return nil, fmt.Errorf("connect to DeploymentTarget %s: %w", target.Name, err)
+	}
+	return jobClient, nil
+}
+
+func jobKey(task *konfidencev1alpha1.TaskExecution) types.NamespacedName {
+	digest := sha256.Sum256([]byte(task.UID))
+	return types.NamespacedName{Namespace: task.Namespace, Name: boundedJobName(task.Name, fmt.Sprintf("%x", digest[:8]))}
+}
+
+func (r *TaskExecutionReconciler) createOrGetJob(
+	ctx context.Context, jobClient client.Client, task *konfidencev1alpha1.TaskExecution,
+) (*batchv1.Job, error) {
+	key := jobKey(task)
+	job := &batchv1.Job{}
+	err := jobClient.Get(ctx, key, job)
+	if err == nil {
+		if job.Annotations[taskJobUID] != string(task.UID) {
+			return nil, fmt.Errorf("job %s exists but does not belong to TaskExecution UID %s", key, task.UID)
+		}
+		return job, nil
+	}
+	if !apierrors.IsNotFound(err) {
+		return nil, fmt.Errorf("get Job %s: %w", key, err)
+	}
+	job, err = r.constructJob(task)
+	if err != nil {
+		return nil, err
+	}
+	if err := jobClient.Create(ctx, job); err != nil {
+		if apierrors.IsAlreadyExists(err) {
+			return nil, fmt.Errorf("job %s was created concurrently: %w", key, err)
+		}
+		return nil, fmt.Errorf("create Job %s: %w", key, err)
+	}
+	r.Recorder.Eventf(task, nil, corev1.EventTypeNormal, "JobCreated", "JobCreated", "Created Job %s", key)
+	return job, nil
+}
+
+func (r *TaskExecutionReconciler) reportFailure(
+	ctx context.Context, task *konfidencev1alpha1.TaskExecution, cause error,
+) error {
+	before := task.DeepCopy()
+	meta.SetStatusCondition(&task.Status.Conditions, metav1.Condition{
+		Type: konfidencev1alpha1.TaskPending, Status: metav1.ConditionFalse,
+		Reason: "JobUnavailable", Message: cause.Error(), ObservedGeneration: task.Generation,
+	})
+	if err := r.Status().Patch(ctx, task, client.MergeFrom(before)); err != nil {
+		return errors.Join(cause, fmt.Errorf("report TaskExecution failure: %w", err))
+	}
+	return cause
+}
+
+func (r *TaskExecutionReconciler) cleanupJob(
+	ctx context.Context, task *konfidencev1alpha1.TaskExecution,
+) (ctrl.Result, error) {
+	if !containsFinalizer(task) {
+		return ctrl.Result{}, nil
+	}
+	jobClient, err := r.clientForTask(ctx, task)
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("connect to Job destination for cleanup: %w", err)
+	}
+	key := jobKey(task)
+	job := &batchv1.Job{}
+	err = jobClient.Get(ctx, key, job)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return ctrl.Result{}, fmt.Errorf("check remote Job deletion: %w", err)
+	}
+	if err == nil {
+		if job.Annotations[taskJobUID] != string(task.UID) {
+			return ctrl.Result{}, fmt.Errorf("job %s has a different TaskExecution UID; cleanup blocked", key)
+		}
+		if job.DeletionTimestamp.IsZero() {
+			if err := jobClient.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationForeground)); err != nil && !apierrors.IsNotFound(err) {
+				return ctrl.Result{}, fmt.Errorf("delete Job %s: %w", key, err)
+			}
+		}
+		return ctrl.Result{RequeueAfter: taskPollInterval}, nil
+	}
+	before := task.DeepCopy()
+	task.Finalizers = removeFinalizer(task.Finalizers, taskJobFinalizer)
+	if err := r.Patch(ctx, task, client.MergeFrom(before)); err != nil {
+		return ctrl.Result{}, fmt.Errorf("release TaskExecution finalizer: %w", err)
+	}
+	return ctrl.Result{}, nil
+}
+
+func removeFinalizer(finalizers []string, name string) []string {
+	result := make([]string, 0, len(finalizers))
+	for _, finalizer := range finalizers {
+		if finalizer != name {
+			result = append(result, finalizer)
+		}
+	}
+	return result
 }
 
 func (r *TaskExecutionReconciler) constructJob(taskExecution *konfidencev1alpha1.TaskExecution) (*batchv1.Job, error) {
@@ -146,17 +253,14 @@ func (r *TaskExecutionReconciler) constructJob(taskExecution *konfidencev1alpha1
 	// Job names feed the auto-generated job-name pod label, which is capped at
 	// 63 chars. taskExecution.Name can already be that long, so bound the prefix
 	// before appending the random suffix.
-	name := boundedJobName(taskExecution.Name, rand.String(8))
+	name := jobKey(taskExecution).Name
 	job := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: taskExecution.Namespace,
+			Name:        name,
+			Namespace:   taskExecution.Namespace,
+			Annotations: map[string]string{taskJobUID: string(taskExecution.UID)},
 		},
 		Spec: jobSpec,
-	}
-
-	if err := ctrl.SetControllerReference(taskExecution, job, r.Scheme); err != nil {
-		return nil, fmt.Errorf("unable to set controller reference for job: %w", err)
 	}
 
 	return job, nil
@@ -183,55 +287,15 @@ func (r *TaskExecutionReconciler) isJobFinished(job *batchv1.Job) (bool, batchv1
 	return false, ""
 }
 
-var (
-	taskExecutionOwnerKey = ".metadata.controller"
-	apiGVStr              = konfidencev1alpha1.GroupVersion.String()
-)
-
 // SetupWithManager sets up the controller with the Manager.
 func (r *TaskExecutionReconciler) SetupWithManager(mgr ctrl.Manager, excludedNamespaces pkgctrl.NamespaceExclusions) error {
-	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &batchv1.Job{}, taskExecutionOwnerKey, func(rawObj client.Object) []string {
-		// grab the job object and extract the owner
-		job := rawObj.(*batchv1.Job)
-		owner := metav1.GetControllerOf(job)
-		if owner == nil {
-			return nil
-		}
-		// make sure it is a taskExecution...
-		if owner.APIVersion != apiGVStr || owner.Kind != konfidencev1alpha1.TaskExecutionKind {
-			return nil
-		}
-
-		// and if so, return it
-		return []string{owner.Name}
-	}); err != nil {
-		return fmt.Errorf("unable to create index for job owner reference: %w", err)
-	}
-
 	taskExecutionFilter := predicate.NewPredicateFuncs(func(obj client.Object) bool {
-		switch o := obj.(type) {
-		case *konfidencev1alpha1.TaskExecution:
-			return o.Spec.Type == "k8s-job"
-		case *batchv1.Job:
-			return r.jobOwnerRefsContainKind(o.OwnerReferences, konfidencev1alpha1.TaskExecutionKind)
-		default:
-			return false
-		}
+		task, ok := obj.(*konfidencev1alpha1.TaskExecution)
+		return ok && (task.Spec.Type == "k8s-job" || containsFinalizer(task))
 	})
 
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&konfidencev1alpha1.TaskExecution{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).WithEventFilter(taskExecutionFilter).
-		Owns(&batchv1.Job{}).
+		For(&konfidencev1alpha1.TaskExecution{}).WithEventFilter(taskExecutionFilter).
 		Named("taskExecution").
 		Complete(excludedNamespaces.Wrap(r))
-}
-
-func (r *TaskExecutionReconciler) jobOwnerRefsContainKind(references []metav1.OwnerReference, kind string) bool {
-	for _, ref := range references {
-		if ref.Kind == kind {
-			return true
-		}
-	}
-
-	return false
 }

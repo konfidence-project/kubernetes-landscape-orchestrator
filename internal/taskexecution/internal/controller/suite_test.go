@@ -14,7 +14,6 @@ import (
 	. "github.com/onsi/gomega"
 
 	konfidencev1alpha1 "github.com/konfidence-project/konfidence/api/v1alpha1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -28,12 +27,11 @@ import (
 // http://onsi.github.io/ginkgo/ to learn more about Ginkgo.
 
 var (
-	ctx             context.Context
-	cancel          context.CancelFunc
-	testEnv         *envtest.Environment
-	cfg             *rest.Config
-	k8sClient       client.Client
-	reconcileScheme *runtime.Scheme
+	ctx       context.Context
+	cancel    context.CancelFunc
+	testEnv   *envtest.Environment
+	cfg       *rest.Config
+	k8sClient client.Client
 )
 
 func TestControllers(t *testing.T) {
@@ -79,12 +77,10 @@ var _ = BeforeSuite(func() {
 	})
 	Expect(err).ToNot(HaveOccurred())
 
-	reconcileScheme = k8sManager.GetScheme()
-
 	err = (&TaskExecutionReconciler{
-		Client:   k8sManager.GetClient(),
-		Scheme:   k8sManager.GetScheme(),
-		Recorder: k8sManager.GetEventRecorder(TaskExecutionControllerName),
+		Client:         k8sManager.GetClient(),
+		Recorder:       k8sManager.GetEventRecorder(TaskExecutionControllerName),
+		ClientProvider: &localTaskClientProvider{client: k8sManager.GetClient()},
 	}).SetupWithManager(k8sManager, pkgctrl.NamespaceExclusions{})
 	Expect(err).ToNot(HaveOccurred())
 

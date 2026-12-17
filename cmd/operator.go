@@ -48,7 +48,7 @@ func startOperator(cmd *cobra.Command, args []string) error {
 			return fluxdeployer.SetupControllers(mgr, setupLog, clientProvider, excludedNamespaces)
 		},
 		taskexecution.OperatorFlagName: func() error {
-			return taskexecution.SetupControllers(mgr, setupLog, excludedNamespaces)
+			return taskexecution.SetupControllers(mgr, setupLog, clientProvider, excludedNamespaces)
 		},
 		activationexecution.OperatorFlagName: func() error {
 			return activationexecution.SetupControllers(mgr, setupLog, clientProvider, excludedNamespaces)
