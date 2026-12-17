@@ -240,6 +240,38 @@ var _ = Describe("ActivationTaskExecution Controller", func() {
 			}, timeout, interval).Should(Succeed())
 		})
 
+		It("ignores artifact types of other deployers, whose targets are not clusters", func() {
+			ctx := context.Background()
+			testutil.CreateStage(ctx, k8sClient, Stage, Namespace)
+			testutil.CreateReadyLocalDeploymentTarget(ctx, k8sClient, "local-target", Namespace, helmArtifactType)
+			testutil.CreateReadyDeploymentTarget(ctx, k8sClient, "static-target", Namespace, "s3.konfidence.cloud",
+				&konfidencev1alpha1.Parameters{APIGroup: "s3.konfidence.cloud", Kind: "S3DeploymentConfig", Name: "static"})
+			testutil.CreateVectorActivation(ctx, k8sClient, "vector-activation-001", Namespace, Stage, StageVersion, Vector001, VectorDeployment)
+			va := &konfidencev1alpha1.VectorActivation{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "vector-activation-001", Namespace: Namespace}, va)).To(Succeed())
+			va.Spec.ArtifactTypes = append(va.Spec.ArtifactTypes, "s3.konfidence.cloud")
+			Expect(k8sClient.Update(ctx, va)).To(Succeed())
+			createVectorDeploymentWithResults(ctx, VectorDeployment, map[string]konfidencev1alpha1.ComponentDeploymentResults{
+				compA: {deploymentResult(ServiceName1, ServiceName1, ServicePort1, "http")},
+			})
+
+			testutil.CreateActivationTaskExecution(ctx, k8sClient, ActivationTaskExecution, Namespace,
+				TypeGatewayRoute, ActivationTaskExecSpec, "vector-activation-001")
+
+			route := &gwapiv1.HTTPRoute{}
+			routeKey := types.NamespacedName{Name: StageRouteName(Stage), Namespace: Namespace}
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, routeKey, route)).To(Succeed())
+				g.Expect(route.Spec.Rules).To(HaveLen(1))
+			}, timeout, interval).Should(Succeed())
+
+			ate := &konfidencev1alpha1.ActivationTaskExecution{}
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: ActivationTaskExecution, Namespace: Namespace}, ate)).To(Succeed())
+				g.Expect(meta.IsStatusConditionTrue(ate.Status.Conditions, konfidencev1alpha1.ActivationTaskExecutionSucceeded)).To(BeTrue())
+			}, timeout, interval).Should(Succeed())
+		})
+
 		It("patches the existing per-stage route in place on a flip", func() {
 			ctx := context.Background()
 			testutil.CreateStage(ctx, k8sClient, Stage, Namespace)

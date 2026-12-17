@@ -11,6 +11,7 @@ import (
 	konfidencev1alpha1 "github.com/konfidence-project/konfidence/api/v1alpha1"
 	pkgctrl "github.com/konfidence-project/konfidence/pkg/controller"
 	targethelpers "github.com/konfidence-project/konfidence/pkg/deployer/deploymenttarget"
+	"github.com/konfidence-project/kubernetes-landscape-orchestrator/internal"
 	"github.com/konfidence-project/kubernetes-landscape-orchestrator/pkg/deploymentresult"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -288,6 +289,10 @@ func (r *ActivationTaskExecutionReconciler) clientsByArtifactType(
 ) (TargetClients, error) {
 	current := make(TargetClients)
 	for _, artifactType := range artifactTypes {
+		// Other deployers own the remaining types, and their targets need not point at a cluster.
+		if !internal.SupportedArtifactTypes.Contains(artifactType) {
+			continue
+		}
 		target, err := targethelpers.FindReady(ctx, r.Client, namespace, artifactType)
 		if err != nil {
 			return nil, fmt.Errorf("cannot find ready DeploymentTarget for %s: %w", artifactType, err)
