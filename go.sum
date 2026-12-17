@@ -107,6 +107,8 @@ github.com/konfidence-project/konfidence v0.0.0-20261208131458-88cbd6ed0a8c h1:d
 github.com/konfidence-project/konfidence v0.0.0-20261208131458-88cbd6ed0a8c/go.mod h1:GIYi2zY4OPc5ExBUaMzquuv1YckiLRVzvDVi4qEgii4=
 github.com/konfidence-project/konfidence v0.0.0-20261216081014-ce9ea8a9a745 h1:wxRt90d/PmsjQgza4HCDqt3vf8XZIdXnv9EOwuGvW3Y=
 github.com/konfidence-project/konfidence v0.0.0-20261216081014-ce9ea8a9a745/go.mod h1:ovuqxykVubdgUgDwSaTIoJgJPcZUg34wgteZk+XsYQk=
+github.com/konfidence-project/konfidence v0.0.0-20261216134043-a5ee3914a198 h1:lWjvk5hcuVnssnIZyqkjF6x7Jm66DrzV5ijH/feHe0s=
+github.com/konfidence-project/konfidence v0.0.0-20261216134043-a5ee3914a198/go.mod h1:ovuqxykVubdgUgDwSaTIoJgJPcZUg34wgteZk+XsYQk=
 github.com/kr/pretty v0.3.1 h1:flRD4NNwYAUpkphVc1HcthR4KEIFJ65n8Mw5qdRn3LE=
 github.com/kr/pretty v0.3.1/go.mod h1:hoEshYVHaxMs3cyo3Yncou5ZscifuDolrwPKZanG3xk=
 github.com/kr/text v0.2.0 h1:5Nx0Ya0ZqY2ygV366QzturHI13Jq95ApcVaJBhpS+AY=

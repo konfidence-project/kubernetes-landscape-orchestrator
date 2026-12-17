@@ -82,9 +82,10 @@ var _ = BeforeSuite(func() {
 	reconcileScheme = k8sManager.GetScheme()
 
 	err = (&TaskExecutionReconciler{
-		Client:   k8sManager.GetClient(),
-		Scheme:   k8sManager.GetScheme(),
-		Recorder: k8sManager.GetEventRecorder(TaskExecutionControllerName),
+		Client:         k8sManager.GetClient(),
+		Scheme:         k8sManager.GetScheme(),
+		Recorder:       k8sManager.GetEventRecorder(TaskExecutionControllerName),
+		ClientProvider: &localTaskClientProvider{client: k8sManager.GetClient()},
 	}).SetupWithManager(k8sManager, pkgctrl.NamespaceExclusions{})
 	Expect(err).ToNot(HaveOccurred())
 

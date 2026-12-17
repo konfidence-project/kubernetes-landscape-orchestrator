@@ -16,6 +16,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
+type localTaskClientProvider struct{ client client.Client }
+
+func (p *localTaskClientProvider) ClientForTarget(
+	_ context.Context, _ *konfidencev1alpha1.DeploymentTarget,
+) (client.Client, error) {
+	return p.client, nil
+}
+
 var _ = Describe("TaskExecution Controller", func() {
 	const (
 		TaskExecution     = "task-execution-001"
@@ -42,7 +50,23 @@ var _ = Describe("TaskExecution Controller", func() {
 	Context("When reconciling a taskExecution", func() {
 		It("should successfully reconcile the taskExecution", func() {
 			ctx := context.Background()
-			testutil.CreateTaskExecution(ctx, k8sClient, TaskExecution, Namespace, TaskExecution, TaskExecutionType, nil, TaskExecutionSpec)
+			target := &konfidencev1alpha1.DeploymentTarget{
+				ObjectMeta: metav1.ObjectMeta{Name: "task-local", Namespace: Namespace},
+				Spec: konfidencev1alpha1.DeploymentTargetSpec{
+					ArtifactType: konfidencev1alpha1.MustArtifactType("cloud.konfidence.flux.helm"),
+				},
+			}
+			Expect(k8sClient.Create(ctx, target)).To(Succeed())
+			DeferCleanup(func() { Expect(k8sClient.Delete(ctx, target)).To(Succeed()) })
+			target.Status.Conditions = []metav1.Condition{{
+				Type: konfidencev1alpha1.DeploymentTargetReadyCondition, Status: metav1.ConditionTrue,
+				Reason: "Ready", LastTransitionTime: metav1.Now(), ObservedGeneration: target.Generation,
+			}}
+			Expect(k8sClient.Status().Update(ctx, target)).To(Succeed())
+			testutil.CreateTaskExecution(
+				ctx, k8sClient, TaskExecution, Namespace, TaskExecution, TaskExecutionType, nil, TaskExecutionSpec,
+				target.Spec.ArtifactType,
+			)
 
 			// check that the taskExecution has been created and has valid properties
 			taskExecution := &konfidencev1alpha1.TaskExecution{}

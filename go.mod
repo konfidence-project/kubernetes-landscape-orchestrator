@@ -9,7 +9,7 @@ require (
 	github.com/fluxcd/pkg/apis/meta v1.40.0
 	github.com/fluxcd/source-controller/api v1.10.2
 	github.com/go-logr/logr v1.4.4
-	github.com/konfidence-project/konfidence v0.0.0-20261216081014-ce9ea8a9a745
+	github.com/konfidence-project/konfidence v0.0.0-20261216134043-a5ee3914a198
 	github.com/onsi/ginkgo/v2 v2.34.0
 	github.com/onsi/gomega v1.44.0
 	github.com/spf13/cobra v1.10.2

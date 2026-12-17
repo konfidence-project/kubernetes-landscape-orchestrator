@@ -17,6 +17,7 @@ import (
 func CreateTaskExecution(
 	ctx context.Context, k8sClient client.Client,
 	name string, namespace string, specName string, specType string, dependsOn []string, jobSpec string,
+	artifactType konfidencev1alpha1.ArtifactType,
 ) {
 	taskExecution := &konfidencev1alpha1.TaskExecution{
 		TypeMeta: metav1.TypeMeta{
@@ -28,9 +29,10 @@ func CreateTaskExecution(
 			Namespace: namespace,
 		},
 		Spec: konfidencev1alpha1.TaskExecutionSpec{
-			Name:      specName,
-			Type:      specType,
-			DependsOn: dependsOn,
+			Name:         specName,
+			Type:         specType,
+			ArtifactType: artifactType,
+			DependsOn:    dependsOn,
 			Spec: runtime.RawExtension{
 				Raw: []byte(jobSpec),
 			},
