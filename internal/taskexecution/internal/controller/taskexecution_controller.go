@@ -12,13 +12,11 @@ import (
 	konfidencev1alpha1 "github.com/konfidence-project/konfidence/api/v1alpha1"
 	pkgctrl "github.com/konfidence-project/konfidence/pkg/controller"
 	targethelpers "github.com/konfidence-project/konfidence/pkg/deployer/deploymenttarget"
-	"github.com/konfidence-project/kubernetes-landscape-orchestrator/internal/deploymenttarget"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/json"
 	"k8s.io/client-go/tools/events"
@@ -30,7 +28,6 @@ import (
 const (
 	TaskExecutionControllerName = "task-execution-controller"
 	taskJobFinalizer            = "taskexecution.kubernetes-landscape-orchestrator.konfidence.cloud/job"
-	taskJobDestination          = "taskexecution.kubernetes-landscape-orchestrator.konfidence.cloud/destination"
 	taskJobUID                  = "taskexecution.kubernetes-landscape-orchestrator.konfidence.cloud/uid"
 	taskPollInterval            = 5 * time.Second
 )
@@ -42,7 +39,6 @@ type deploymentTargetClientProvider interface {
 // TaskExecutionReconciler reconciles a TaskExecution object
 type TaskExecutionReconciler struct {
 	client.Client
-	Scheme         *runtime.Scheme
 	Recorder       events.EventRecorder
 	ClientProvider deploymentTargetClientProvider
 }
@@ -70,7 +66,15 @@ func (r *TaskExecutionReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	if !taskExecution.DeletionTimestamp.IsZero() {
 		return r.cleanupJob(ctx, taskExecution)
 	}
+	if meta.IsStatusConditionTrue(taskExecution.Status.Conditions, konfidencev1alpha1.TaskSucceeded) ||
+		meta.IsStatusConditionTrue(taskExecution.Status.Conditions, konfidencev1alpha1.TaskFailed) {
+		return ctrl.Result{}, nil
+	}
 
+	jobClient, err := r.clientForTask(ctx, taskExecution)
+	if err != nil {
+		return ctrl.Result{}, r.reportFailure(ctx, taskExecution, err)
+	}
 	if !containsFinalizer(taskExecution) {
 		before := taskExecution.DeepCopy()
 		taskExecution.Finalizers = append(taskExecution.Finalizers, taskJobFinalizer)
@@ -80,10 +84,6 @@ func (r *TaskExecutionReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		return ctrl.Result{RequeueAfter: time.Millisecond}, nil
 	}
 
-	jobClient, err := r.clientForTask(ctx, taskExecution)
-	if err != nil {
-		return ctrl.Result{}, r.reportFailure(ctx, taskExecution, err)
-	}
 	job, err := r.createOrGetJob(ctx, jobClient, taskExecution)
 	if err != nil {
 		return ctrl.Result{}, r.reportFailure(ctx, taskExecution, err)
@@ -134,61 +134,21 @@ func containsFinalizer(task *konfidencev1alpha1.TaskExecution) bool {
 	return false
 }
 
-// Pin the destination before creating a Job, so deletion cannot accidentally
-// target a new cluster if the DeploymentTarget changes while the Job is running.
 func (r *TaskExecutionReconciler) clientForTask(
 	ctx context.Context, task *konfidencev1alpha1.TaskExecution,
 ) (client.Client, error) {
-	destination := task.Annotations[taskJobDestination]
-	if destination == "" {
-		if task.Spec.ArtifactType == "" {
-			return nil, errors.New("TaskExecution has no artifactType; cannot select a DeploymentTarget")
-		}
-		target, err := targethelpers.FindReady(ctx, r.Client, task.Namespace, task.Spec.ArtifactType)
-		if err != nil {
-			return nil, fmt.Errorf("find Ready DeploymentTarget for %s: %w", task.Spec.ArtifactType, err)
-		}
-		ref, err := deploymenttarget.KubeconfigSecretRef(target)
-		if err != nil {
-			return nil, fmt.Errorf("DeploymentTarget %s: %w", target.Name, err)
-		}
-		destination = "local"
-		if ref != nil {
-			destination = "secret:" + ref.String()
-		}
-		// Check credentials before committing the destination. On error there
-		// is no remote Job to clean up yet.
-		if _, err := r.ClientProvider.ClientForTarget(ctx, target); err != nil {
-			return nil, fmt.Errorf("connect to DeploymentTarget %s: %w", target.Name, err)
-		}
-		before := task.DeepCopy()
-		if task.Annotations == nil {
-			task.Annotations = make(map[string]string)
-		}
-		task.Annotations[taskJobDestination] = destination
-		if err := r.Patch(ctx, task, client.MergeFrom(before)); err != nil {
-			return nil, fmt.Errorf("record Job destination: %w", err)
-		}
+	if task.Spec.ArtifactType == "" {
+		return nil, errors.New("TaskExecution has no artifactType; cannot select a DeploymentTarget")
 	}
-	return r.clientForDestination(ctx, destination)
-}
-
-func (r *TaskExecutionReconciler) clientForDestination(ctx context.Context, destination string) (client.Client, error) {
-	target := &konfidencev1alpha1.DeploymentTarget{}
-	switch {
-	case destination == "local":
-	case strings.HasPrefix(destination, "secret:"):
-		key := strings.TrimPrefix(destination, "secret:")
-		namespace, name, ok := strings.Cut(key, "/")
-		if !ok || namespace == "" || name == "" {
-			return nil, fmt.Errorf("invalid Job destination %q", destination)
-		}
-		target.Namespace = namespace
-		target.Spec.Parameters = &konfidencev1alpha1.Parameters{Kind: "Secret", Name: name}
-	default:
-		return nil, fmt.Errorf("invalid Job destination %q", destination)
+	target, err := targethelpers.FindReady(ctx, r.Client, task.Namespace, task.Spec.ArtifactType)
+	if err != nil {
+		return nil, fmt.Errorf("find Ready DeploymentTarget for %s: %w", task.Spec.ArtifactType, err)
 	}
-	return r.ClientProvider.ClientForTarget(ctx, target)
+	jobClient, err := r.ClientProvider.ClientForTarget(ctx, target)
+	if err != nil {
+		return nil, fmt.Errorf("connect to DeploymentTarget %s: %w", target.Name, err)
+	}
+	return jobClient, nil
 }
 
 func jobKey(task *konfidencev1alpha1.TaskExecution) types.NamespacedName {
@@ -245,28 +205,26 @@ func (r *TaskExecutionReconciler) cleanupJob(
 	if !containsFinalizer(task) {
 		return ctrl.Result{}, nil
 	}
-	if destination := task.Annotations[taskJobDestination]; destination != "" {
-		jobClient, err := r.clientForDestination(ctx, destination)
-		if err != nil {
-			return ctrl.Result{}, fmt.Errorf("connect to Job destination for cleanup: %w", err)
+	jobClient, err := r.clientForTask(ctx, task)
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("connect to Job destination for cleanup: %w", err)
+	}
+	key := jobKey(task)
+	job := &batchv1.Job{}
+	err = jobClient.Get(ctx, key, job)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return ctrl.Result{}, fmt.Errorf("check remote Job deletion: %w", err)
+	}
+	if err == nil {
+		if job.Annotations[taskJobUID] != string(task.UID) {
+			return ctrl.Result{}, fmt.Errorf("job %s has a different TaskExecution UID; cleanup blocked", key)
 		}
-		key := jobKey(task)
-		job := &batchv1.Job{}
-		err = jobClient.Get(ctx, key, job)
-		if err != nil && !apierrors.IsNotFound(err) {
-			return ctrl.Result{}, fmt.Errorf("check remote Job deletion: %w", err)
-		}
-		if err == nil {
-			if job.Annotations[taskJobUID] != string(task.UID) {
-				return ctrl.Result{}, fmt.Errorf("job %s has a different TaskExecution UID; cleanup blocked", key)
+		if job.DeletionTimestamp.IsZero() {
+			if err := jobClient.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationForeground)); err != nil && !apierrors.IsNotFound(err) {
+				return ctrl.Result{}, fmt.Errorf("delete Job %s: %w", key, err)
 			}
-			if job.DeletionTimestamp.IsZero() {
-				if err := jobClient.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationForeground)); err != nil && !apierrors.IsNotFound(err) {
-					return ctrl.Result{}, fmt.Errorf("delete Job %s: %w", key, err)
-				}
-			}
-			return ctrl.Result{RequeueAfter: taskPollInterval}, nil
 		}
+		return ctrl.Result{RequeueAfter: taskPollInterval}, nil
 	}
 	before := task.DeepCopy()
 	task.Finalizers = removeFinalizer(task.Finalizers, taskJobFinalizer)

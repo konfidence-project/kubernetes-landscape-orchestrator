@@ -16,7 +16,6 @@ func SetupControllers(
 ) error {
 	if err := (&internalcontroller.TaskExecutionReconciler{
 		Client:         mgr.GetClient(),
-		Scheme:         mgr.GetScheme(),
 		Recorder:       mgr.GetEventRecorder(internalcontroller.TaskExecutionControllerName),
 		ClientProvider: provider,
 	}).SetupWithManager(mgr, excludedNamespaces); err != nil {

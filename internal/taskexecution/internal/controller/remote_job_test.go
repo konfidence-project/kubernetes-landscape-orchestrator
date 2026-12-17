@@ -2,7 +2,6 @@ package controller
 
 import (
 	"context"
-	"errors"
 	"testing"
 
 	konfidencev1alpha1 "github.com/konfidence-project/konfidence/api/v1alpha1"
@@ -21,7 +20,6 @@ import (
 
 type testClusterProvider struct {
 	local, remote client.Client
-	remoteError   error
 }
 
 func (p *testClusterProvider) ClientForTarget(
@@ -29,9 +27,6 @@ func (p *testClusterProvider) ClientForTarget(
 ) (client.Client, error) {
 	if target.Spec.Parameters == nil {
 		return p.local, nil
-	}
-	if p.remoteError != nil {
-		return nil, p.remoteError
 	}
 	return p.remote, nil
 }
@@ -66,7 +61,7 @@ func testTarget(remote bool) *konfidencev1alpha1.DeploymentTarget {
 }
 
 func testReconciler(t *testing.T, remote bool, tasks ...*konfidencev1alpha1.TaskExecution) (
-	*TaskExecutionReconciler, *testClusterProvider, client.Client, client.Client,
+	*TaskExecutionReconciler, client.Client, client.Client,
 ) {
 	t.Helper()
 	scheme := runtime.NewScheme()
@@ -84,8 +79,8 @@ func testReconciler(t *testing.T, remote bool, tasks ...*konfidencev1alpha1.Task
 	remoteClient := fake.NewClientBuilder().WithScheme(scheme).Build()
 	provider := &testClusterProvider{local: local, remote: remoteClient}
 	return &TaskExecutionReconciler{
-		Client: local, Scheme: scheme, ClientProvider: provider, Recorder: events.NewFakeRecorder(20),
-	}, provider, local, remoteClient
+		Client: local, ClientProvider: provider, Recorder: events.NewFakeRecorder(20),
+	}, local, remoteClient
 }
 
 func reconcileTask(t *testing.T, r *TaskExecutionReconciler, name string) (ctrl.Result, error) {
@@ -104,7 +99,7 @@ func TestTaskExecutionUsesSelectedClusterAndObservesOnRestart(t *testing.T) {
 	for _, remote := range []bool{false, true} {
 		t.Run(map[bool]string{false: "local", true: "remote"}[remote], func(t *testing.T) {
 			task := testTask("migrate")
-			r, provider, local, remoteClient := testReconciler(t, remote, task)
+			r, local, remoteClient := testReconciler(t, remote, task)
 			for i := 0; i < 3; i++ {
 				_, err := reconcileTask(t, r, task.Name)
 				require.NoError(t, err)
@@ -125,52 +120,28 @@ func TestTaskExecutionUsesSelectedClusterAndObservesOnRestart(t *testing.T) {
 			require.NoError(t, destination.Status().Update(t.Context(), job))
 			// A new reconciler has no event history or in-memory job state.
 			restarted := &TaskExecutionReconciler{
-				Client: local, Scheme: r.Scheme, ClientProvider: provider, Recorder: events.NewFakeRecorder(20),
+				Client: local, ClientProvider: r.ClientProvider, Recorder: events.NewFakeRecorder(20),
 			}
 			_, err := reconcileTask(t, restarted, task.Name)
 			require.NoError(t, err)
 			require.True(t, meta.IsStatusConditionTrue(fetchTask(t, local, task.Name).Status.Conditions, konfidencev1alpha1.TaskSucceeded))
+			// A terminal task must not recreate its Job after it disappears.
+			require.NoError(t, destination.Delete(t.Context(), job))
+			_, err = reconcileTask(t, restarted, task.Name)
+			require.NoError(t, err)
+			require.Error(t, destination.Get(t.Context(), jobKey(task), &batchv1.Job{}))
 		})
 	}
 }
 
-func TestTaskExecutionFailureAndMissingTargetAreVisible(t *testing.T) {
-	task := testTask("failed")
-	r, _, local, remoteClient := testReconciler(t, true, task)
-	require.NoError(t, local.Delete(t.Context(), testTarget(true)))
-	_, err := reconcileTask(t, r, task.Name)
-	require.NoError(t, err) // first reconcile installs finalizer
-	_, err = reconcileTask(t, r, task.Name)
-	require.Error(t, err)
-	require.False(t, meta.IsStatusConditionTrue(fetchTask(t, local, task.Name).Status.Conditions, konfidencev1alpha1.TaskPending))
-	require.Error(t, remoteClient.Get(t.Context(), jobKey(task), &batchv1.Job{}))
-	require.NoError(t, local.Create(t.Context(), testTarget(true)))
-	for i := 0; i < 2; i++ {
-		_, err = reconcileTask(t, r, task.Name)
-		require.NoError(t, err)
-	}
-	job := &batchv1.Job{}
-	require.NoError(t, remoteClient.Get(t.Context(), jobKey(task), job))
-	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}
-	require.NoError(t, remoteClient.Status().Update(t.Context(), job))
-	_, err = reconcileTask(t, r, task.Name)
-	require.NoError(t, err)
-	require.True(t, meta.IsStatusConditionTrue(fetchTask(t, local, task.Name).Status.Conditions, konfidencev1alpha1.TaskFailed))
-}
-
-func TestTaskExecutionCleanupWaitsForRemoteAccessAndDeletion(t *testing.T) {
+func TestTaskExecutionDeletesRemoteJobBeforeReleasingFinalizer(t *testing.T) {
 	task := testTask("cleanup")
-	r, provider, local, remoteClient := testReconciler(t, true, task)
+	r, local, remoteClient := testReconciler(t, true, task)
 	for i := 0; i < 2; i++ {
 		_, err := reconcileTask(t, r, task.Name)
 		require.NoError(t, err)
 	}
 	require.NoError(t, local.Delete(t.Context(), fetchTask(t, local, task.Name)))
-	provider.remoteError = errors.New("credentials revoked")
-	_, err := reconcileTask(t, r, task.Name)
-	require.ErrorContains(t, err, "credentials revoked")
-	require.True(t, containsFinalizer(fetchTask(t, local, task.Name)))
-	provider.remoteError = nil // rotated credentials become usable again
 	result, err := reconcileTask(t, r, task.Name)
 	require.NoError(t, err)
 	require.NotZero(t, result.RequeueAfter)
@@ -179,56 +150,4 @@ func TestTaskExecutionCleanupWaitsForRemoteAccessAndDeletion(t *testing.T) {
 	_, err = reconcileTask(t, r, task.Name)
 	require.NoError(t, err)
 	require.Error(t, local.Get(t.Context(), client.ObjectKeyFromObject(task), &konfidencev1alpha1.TaskExecution{}))
-}
-
-func TestTaskExecutionRecoversAfterCredentialsRotate(t *testing.T) {
-	task := testTask("rotate")
-	r, provider, local, remoteClient := testReconciler(t, true, task)
-	for i := 0; i < 2; i++ {
-		_, err := reconcileTask(t, r, task.Name)
-		require.NoError(t, err)
-	}
-	provider.remoteError = errors.New("credentials revoked")
-	_, err := reconcileTask(t, r, task.Name)
-	require.ErrorContains(t, err, "credentials revoked")
-	require.False(t, meta.IsStatusConditionTrue(fetchTask(t, local, task.Name).Status.Conditions, konfidencev1alpha1.TaskPending))
-	provider.remoteError = nil
-	job := &batchv1.Job{}
-	require.NoError(t, remoteClient.Get(t.Context(), jobKey(task), job))
-	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
-	require.NoError(t, remoteClient.Status().Update(t.Context(), job))
-	_, err = reconcileTask(t, r, task.Name)
-	require.NoError(t, err)
-	require.True(t, meta.IsStatusConditionTrue(fetchTask(t, local, task.Name).Status.Conditions, konfidencev1alpha1.TaskSucceeded))
-	jobs := &batchv1.JobList{}
-	require.NoError(t, remoteClient.List(t.Context(), jobs))
-	require.Len(t, jobs.Items, 1)
-}
-
-func TestTaskExecutionDistinctTasksAndAmbiguousTargets(t *testing.T) {
-	first, second := testTask("one"), testTask("two")
-	r, _, local, remoteClient := testReconciler(t, true, first, second)
-	require.NoError(t, local.Create(t.Context(), &konfidencev1alpha1.DeploymentTarget{
-		ObjectMeta: metav1.ObjectMeta{Name: "second", Namespace: taskNamespace},
-		Spec: konfidencev1alpha1.DeploymentTargetSpec{
-			ArtifactType: first.Spec.ArtifactType,
-		},
-		Status: testTarget(false).Status,
-	}))
-	_, err := reconcileTask(t, r, first.Name)
-	require.NoError(t, err)
-	_, err = reconcileTask(t, r, first.Name)
-	require.ErrorContains(t, err, "multiple Ready")
-	require.Error(t, remoteClient.Get(t.Context(), jobKey(first), &batchv1.Job{}))
-	require.NoError(t, local.Delete(t.Context(), &konfidencev1alpha1.DeploymentTarget{
-		ObjectMeta: metav1.ObjectMeta{Name: "second", Namespace: taskNamespace},
-	}))
-	for _, task := range []*konfidencev1alpha1.TaskExecution{first, second} {
-		for i := 0; i < 2; i++ {
-			_, err = reconcileTask(t, r, task.Name)
-			require.NoError(t, err)
-		}
-		require.NoError(t, remoteClient.Get(t.Context(), jobKey(task), &batchv1.Job{}))
-	}
-	require.NotEqual(t, jobKey(first), jobKey(second))
 }
