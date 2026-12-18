@@ -126,7 +126,8 @@ var _ = Describe("Stage route lifecycle across artifact types", func() {
 
 		// A later vector only uses a local target. The two previously recorded
 		// artifact types must be cleaned up before this new route is applied.
-		localTarget := target("local-target", "other.konfidence.cloud", "")
+		Expect(local.Delete(ctx, target("helm-target", helmArtifactType, "secret-helm"))).To(Succeed())
+		localTarget := target("local-target", helmArtifactType, "")
 		Expect(local.Create(ctx, localTarget)).To(Succeed())
 		localVector := &konfidencev1alpha1.VectorDeployment{
 			ObjectMeta: metav1.ObjectMeta{Name: "local-vector", Namespace: namespace},
@@ -142,7 +143,7 @@ var _ = Describe("Stage route lifecycle across artifact types", func() {
 			ObjectMeta: metav1.ObjectMeta{Name: "local-activation", Namespace: namespace},
 			Spec: konfidencev1alpha1.VectorActivationSpec{
 				Stage: stageName, VectorDeployment: localVector.Name,
-				ArtifactTypes: []konfidencev1alpha1.ArtifactType{"other.konfidence.cloud"},
+				ArtifactTypes: []konfidencev1alpha1.ArtifactType{helmArtifactType},
 			},
 		}
 		localExecution := &konfidencev1alpha1.ActivationTaskExecution{
@@ -163,7 +164,7 @@ var _ = Describe("Stage route lifecycle across artifact types", func() {
 		Expect(local.Get(ctx, client.ObjectKeyFromObject(stage), stage)).To(Succeed())
 		names, err = recordedRouteTargets(stage)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(names).To(Equal([]konfidencev1alpha1.ArtifactType{"other.konfidence.cloud"}))
+		Expect(names).To(Equal([]konfidencev1alpha1.ArtifactType{helmArtifactType}))
 
 		empty := &konfidencev1alpha1.VectorDeployment{
 			ObjectMeta: metav1.ObjectMeta{Name: "empty-vector", Namespace: namespace},
