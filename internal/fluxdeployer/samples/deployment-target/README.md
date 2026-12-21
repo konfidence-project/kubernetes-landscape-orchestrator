@@ -82,12 +82,21 @@ spec:
     type: kustomize.konfidence.cloud
   component:
     name: my-app
-    resources:
-      - name: manifests
-        type: kustomize
-        content:
-          type: ociArtifact
-          imageReference: ghcr.io/example/my-app:latest
+    descriptor:
+      meta:
+        schemaVersion: v2
+      component:
+        name: my-app
+        version: 1.0.0
+        provider: konfidence.cloud
+        resources:
+          - name: manifests
+            version: 1.0.0
+            type: kustomize
+            relation: external
+            access:
+              type: ociArtifact
+              imageReference: ghcr.io/example/my-app:latest
 ```
 
 > **Note**
@@ -151,12 +160,21 @@ spec:
     type: kustomize.konfidence.cloud
   component:
     name: my-app
-    resources:
-      - name: manifests
-        type: kustomize
-        content:
-          type: ociArtifact
-          imageReference: ghcr.io/example/my-app:latest
+    descriptor:
+      meta:
+        schemaVersion: v2
+      component:
+        name: my-app
+        version: 1.0.0
+        provider: konfidence.cloud
+        resources:
+          - name: manifests
+            version: 1.0.0
+            type: kustomize
+            relation: external
+            access:
+              type: ociArtifact
+              imageReference: ghcr.io/example/my-app:latest
 ```
 
 > **Note**
@@ -215,12 +233,21 @@ spec:
     type: kustomize.konfidence.cloud
   component:
     name: my-app
-    resources:
-      - name: manifests
-        type: kustomize
-        content:
-          type: ociArtifact
-          imageReference: ghcr.io/example/my-app:latest
+    descriptor:
+      meta:
+        schemaVersion: v2
+      component:
+        name: my-app
+        version: 1.0.0
+        provider: konfidence.cloud
+        resources:
+          - name: manifests
+            version: 1.0.0
+            type: kustomize
+            relation: external
+            access:
+              type: ociArtifact
+              imageReference: ghcr.io/example/my-app:latest
 ```
 
 > **Note**

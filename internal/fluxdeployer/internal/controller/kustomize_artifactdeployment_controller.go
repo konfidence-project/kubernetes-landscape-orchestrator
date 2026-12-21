@@ -69,12 +69,7 @@ func (r *KustomizeArtifactDeploymentReconciler) Reconcile(ctx context.Context, r
 	patch := client.MergeFrom(originalDeployment)
 
 	// reconcile the single OCM resource of type "kustomize"; reject spec with multiple matches
-	var matches []konfidencev1alpha1.OCMResource
-	for _, ocmResource := range deployment.Spec.Component.Resources {
-		if ocmResource.Type == ocmResourceTypeKustomize {
-			matches = append(matches, ocmResource)
-		}
-	}
+	matches, resourceErr := resourcesOfType(deployment.Spec.Component, ocmResourceTypeKustomize)
 
 	if len(matches) > 1 {
 		msg := fmt.Sprintf("expected exactly one OCM resource of type %q, found %d; refusing to reconcile", ocmResourceTypeKustomize, len(matches))
@@ -89,8 +84,7 @@ func (r *KustomizeArtifactDeploymentReconciler) Reconcile(ctx context.Context, r
 		return ctrl.Result{}, fmt.Errorf("%s", msg)
 	}
 
-	var resourceErr error
-	if len(matches) == 0 {
+	if resourceErr == nil && len(matches) == 0 {
 		resourceErr = fmt.Errorf("no OCM resource of type %q in the artifact", ocmResourceTypeKustomize)
 	}
 

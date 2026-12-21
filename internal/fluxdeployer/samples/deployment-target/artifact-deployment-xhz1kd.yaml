@@ -14,10 +14,19 @@ spec:
     allowReuse: true
   component:
     name: podinfo
-    resources:
-      - name: podinfo-kustomize
-        type: kustomize
-        content:
-          type: ociArtifact
-          imageReference: ghcr.io/stefanprodan/manifests/podinfo:latest
+    descriptor:
+      meta:
+        schemaVersion: v2
+      component:
+        name: podinfo
+        version: 1.0.0
+        provider: konfidence.cloud
+        resources:
+          - name: podinfo-kustomize
+            version: 1.0.0
+            type: kustomize
+            relation: external
+            access:
+              type: ociArtifact
+              imageReference: ghcr.io/stefanprodan/manifests/podinfo:latest
   taskManifests: [ ]

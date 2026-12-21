@@ -13,12 +13,11 @@ import (
 type FluxKustomizeReconciler interface {
 
 	// Reconcile creates or updates the appropriate Flux resources (Kustomization, etc.)
-	// based on the provided ArtifactDeployment and OCMResource.
+	// based on the provided ArtifactDeployment and OCM resource.
 	Reconcile(ctx context.Context, deployment *konfidencev1alpha1.ArtifactDeployment, kustomizeResource *KustomizeResource) (isReady bool, err error)
 }
 
 type KustomizeResource struct {
-	konfidencev1alpha1.OCMResource
 	Repository string
 	Path       string
 	Tag        string

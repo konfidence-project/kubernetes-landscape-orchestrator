@@ -13,13 +13,22 @@ spec:
     allowReuse: true
   component:
     name: podinfo
-    resources:
-      - name: podinfo-helm
-        type: helmChart
-        content:
-          helmChart: podinfo:6.9.1
-          helmRepository: https://stefanprodan.github.io/podinfo
-          type: helm
+    descriptor:
+      meta:
+        schemaVersion: v2
+      component:
+        name: podinfo
+        version: 1.0.0
+        provider: konfidence.cloud
+        resources:
+          - name: podinfo-helm
+            version: 1.0.0
+            type: helmChart
+            relation: external
+            access:
+              helmChart: podinfo:6.9.1
+              helmRepository: https://stefanprodan.github.io/podinfo
+              type: helm
   taskManifests: []
 
 #---

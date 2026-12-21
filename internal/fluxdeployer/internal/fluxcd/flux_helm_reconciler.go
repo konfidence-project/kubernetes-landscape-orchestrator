@@ -13,12 +13,11 @@ import (
 type FluxHelmReconciler interface {
 
 	// Reconcile creates or updates the appropriate Flux resources (HelmRelease, etc.)
-	// based on the provided ArtifactDeployment and OCMResource.
+	// based on the provided ArtifactDeployment and OCM resource.
 	Reconcile(ctx context.Context, deployment *konfidencev1alpha1.ArtifactDeployment, helmChartResource *HelmChartResource) (isReady bool, err error)
 }
 
 type HelmChartResource struct {
-	konfidencev1alpha1.OCMResource
 	Repository string
 	ChartName  string
 	Version    string
