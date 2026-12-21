@@ -14,10 +14,19 @@ spec:
     allowReuse: true
   component:
     name: podinfo
-    resources:
-      - name: podinfo-helm
-        type: helmChart
-        content:
-          type: ociArtifact
-          imageReference: host.docker.internal:5000/helm-charts/podinfo:6.9.1
+    descriptor:
+      meta:
+        schemaVersion: v2
+      component:
+        name: podinfo
+        version: 1.0.0
+        provider: konfidence.cloud
+        resources:
+          - name: podinfo-helm
+            version: 1.0.0
+            type: helmChart
+            relation: external
+            access:
+              type: ociArtifact
+              imageReference: host.docker.internal:5000/helm-charts/podinfo:6.9.1
   taskManifests: [ ]

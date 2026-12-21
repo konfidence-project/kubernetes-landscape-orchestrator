@@ -13,10 +13,19 @@ spec:
     allowReuse: true
   component:
     name: podinfo
-    resources:
-      - name: podinfo-kustomize
-        type: kustomize
-        content:
-          type: ociArtifact
-          imageReference: demo.goharbor.io/kden-test/kustomize/podinfo:v0.1.0
+    descriptor:
+      meta:
+        schemaVersion: v2
+      component:
+        name: podinfo
+        version: 1.0.0
+        provider: konfidence.cloud
+        resources:
+          - name: podinfo-kustomize
+            version: 1.0.0
+            type: kustomize
+            relation: external
+            access:
+              type: ociArtifact
+              imageReference: demo.goharbor.io/kden-test/kustomize/podinfo:v0.1.0
   taskManifests: [ ]

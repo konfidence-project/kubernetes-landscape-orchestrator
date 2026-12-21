@@ -6,12 +6,17 @@ import (
 	"strings"
 
 	"github.com/distribution/reference"
-	"github.com/konfidence-project/konfidence/api/v1alpha1"
 	"k8s.io/apimachinery/pkg/util/json"
+	descruntime "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 )
 
 type mapper struct {
-	resource v1alpha1.OCMResource
+	resource descruntime.Resource
+}
+
+// access returns the access specification of the resource as JSON.
+func (m mapper) access() ([]byte, error) {
+	return json.Marshal(m.resource.Access)
 }
 
 func (m mapper) ToHelm() (*HelmChartResource, error) {
@@ -19,10 +24,15 @@ func (m mapper) ToHelm() (*HelmChartResource, error) {
 		return nil, fmt.Errorf("type '%s' not parsable to HelmChartResource", m.resource.Type)
 	}
 
+	access, err := m.access()
+	if err != nil {
+		return nil, fmt.Errorf("unable to read access of resource: %w", err)
+	}
+
 	var accessType struct {
 		Type string `json:"type"`
 	}
-	if err := json.Unmarshal(m.resource.Content.Raw, &accessType); err != nil {
+	if err := json.Unmarshal(access, &accessType); err != nil {
 		return nil, fmt.Errorf("unable to unmarshal content to accessType wrapper: %w", err)
 	}
 
@@ -35,13 +45,12 @@ func (m mapper) ToHelm() (*HelmChartResource, error) {
 			Version        string `json:"version"`
 		}
 
-		if err := json.Unmarshal(m.resource.Content.Raw, &helmContent); err != nil {
+		if err := json.Unmarshal(access, &helmContent); err != nil {
 			return nil, fmt.Errorf("unable to unmarshal content to HelmChartResource: %w", err)
 		}
 
 		helmChartResource := &HelmChartResource{
-			OCMResource: m.resource,
-			Repository:  helmContent.HelmRepository,
+			Repository: helmContent.HelmRepository,
 		}
 
 		if strings.Contains(helmContent.HelmChart, ":") {
@@ -60,7 +69,7 @@ func (m mapper) ToHelm() (*HelmChartResource, error) {
 			ImageReference string `json:"imageReference"`
 		}
 
-		if err := json.Unmarshal(m.resource.Content.Raw, &ociContent); err != nil {
+		if err := json.Unmarshal(access, &ociContent); err != nil {
 			return nil, fmt.Errorf("unable to unmarshal content to HelmChartResource: %w", err)
 		}
 
@@ -76,11 +85,10 @@ func (m mapper) ToHelm() (*HelmChartResource, error) {
 		}
 
 		return &HelmChartResource{
-			OCMResource: m.resource,
-			Repository:  fmt.Sprintf("oci://%s/%s", reference.Domain(namedTaggedRef), path.Dir(reference.Path(namedTaggedRef))),
-			ChartName:   path.Base(reference.Path(namedTaggedRef)),
-			Version:     namedTaggedRef.Tag(),
-			Insecure:    insecure,
+			Repository: fmt.Sprintf("oci://%s/%s", reference.Domain(namedTaggedRef), path.Dir(reference.Path(namedTaggedRef))),
+			ChartName:  path.Base(reference.Path(namedTaggedRef)),
+			Version:    namedTaggedRef.Tag(),
+			Insecure:   insecure,
 		}, nil
 	default:
 		return nil, fmt.Errorf("access type '%s' not parsable to HelmChartResource (supported: helm, ociArtifact)", accessType.Type)
@@ -92,11 +100,16 @@ func (m mapper) ToKustomize() (*KustomizeResource, error) {
 		return nil, fmt.Errorf("type '%s' not parsable to KustomizeResource", m.resource.Type)
 	}
 
+	access, err := m.access()
+	if err != nil {
+		return nil, fmt.Errorf("unable to read access of resource: %w", err)
+	}
+
 	var kustomizeContent struct {
 		Type           string `json:"type"`
 		ImageReference string `json:"imageReference"`
 	}
-	if err := json.Unmarshal(m.resource.Content.Raw, &kustomizeContent); err != nil {
+	if err := json.Unmarshal(access, &kustomizeContent); err != nil {
 		return nil, fmt.Errorf("unable to unmarshal content to KustomizeResource: %w", err)
 	}
 
@@ -116,17 +129,16 @@ func (m mapper) ToKustomize() (*KustomizeResource, error) {
 	}
 
 	kustomizeResource := &KustomizeResource{
-		OCMResource: m.resource,
-		Path:        "./", // TODO use path from OCM (custom access type?)
-		Tag:         namedTaggedRef.Tag(),
-		Repository:  fmt.Sprintf("oci://%s/%s", reference.Domain(namedTaggedRef), reference.Path(namedTaggedRef)),
-		Insecure:    insecure,
+		Path:       "./", // TODO use path from OCM (custom access type?)
+		Tag:        namedTaggedRef.Tag(),
+		Repository: fmt.Sprintf("oci://%s/%s", reference.Domain(namedTaggedRef), reference.Path(namedTaggedRef)),
+		Insecure:   insecure,
 	}
 
 	return kustomizeResource, nil
 }
 
-func Map(resource v1alpha1.OCMResource) mapper {
+func Map(resource descruntime.Resource) mapper {
 	return mapper{resource: resource}
 }
 

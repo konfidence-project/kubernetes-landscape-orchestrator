@@ -1,13 +1,13 @@
 package fluxcd_test
 
 import (
+	"encoding/json"
 	"testing"
 
-	"github.com/konfidence-project/konfidence/api/v1alpha1"
 	"github.com/konfidence-project/kubernetes-landscape-orchestrator/internal/fluxdeployer/internal/fluxcd"
 	"github.com/stretchr/testify/require"
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/util/json"
+	descruntime "ocm.software/open-component-model/bindings/go/descriptor/runtime"
+	ocmruntime "ocm.software/open-component-model/bindings/go/runtime"
 )
 
 const (
@@ -15,15 +15,13 @@ const (
 	kustomizeType     = "kustomize"
 	ociArtifactType   = "ociArtifact"
 	imageReferenceKey = "imageReference"
-	podinfoHelmName   = "podinfo-helm"
 	contentTypeKey    = "type"
 )
 
 func TestToHelm_OCIArtifact(t *testing.T) {
-	res := v1alpha1.OCMResource{
-		Name: podinfoHelmName,
+	res := descruntime.Resource{
 		Type: helmChartType,
-		Content: rawJSON(t, map[string]interface{}{
+		Access: rawJSON(t, map[string]interface{}{
 			contentTypeKey:    ociArtifactType,
 			imageReferenceKey: "host.docker.internal:5000/helm-charts/podinfo:6.9.1",
 		}),
@@ -38,10 +36,9 @@ func TestToHelm_OCIArtifact(t *testing.T) {
 }
 
 func TestToHelm_HelmRepository(t *testing.T) {
-	res := v1alpha1.OCMResource{
-		Name: podinfoHelmName,
+	res := descruntime.Resource{
 		Type: helmChartType,
-		Content: rawJSON(t, map[string]interface{}{
+		Access: rawJSON(t, map[string]interface{}{
 			contentTypeKey:   "helm",
 			"helmChart":      "podinfo:6.9.1",
 			"helmRepository": "https://stefanprodan.github.io/podinfo",
@@ -57,10 +54,9 @@ func TestToHelm_HelmRepository(t *testing.T) {
 }
 
 func TestToHelm_HelmRepository_SeparateFields(t *testing.T) {
-	res := v1alpha1.OCMResource{
-		Name: podinfoHelmName,
+	res := descruntime.Resource{
 		Type: helmChartType,
-		Content: rawJSON(t, map[string]interface{}{
+		Access: rawJSON(t, map[string]interface{}{
 			contentTypeKey:   "helm",
 			"helmChart":      "podinfo",
 			"version":        "6.9.1",
@@ -76,7 +72,7 @@ func TestToHelm_HelmRepository_SeparateFields(t *testing.T) {
 }
 
 func TestToHelm_InvalidType(t *testing.T) {
-	res := v1alpha1.OCMResource{
+	res := descruntime.Resource{
 		Type: kustomizeType,
 	}
 
@@ -85,9 +81,9 @@ func TestToHelm_InvalidType(t *testing.T) {
 }
 
 func TestToHelm_InvalidOCIReference(t *testing.T) {
-	res := v1alpha1.OCMResource{
+	res := descruntime.Resource{
 		Type: helmChartType,
-		Content: rawJSON(t, map[string]interface{}{
+		Access: rawJSON(t, map[string]interface{}{
 			contentTypeKey:    ociArtifactType,
 			imageReferenceKey: "not-a-valid-ref",
 		}),
@@ -98,9 +94,9 @@ func TestToHelm_InvalidOCIReference(t *testing.T) {
 }
 
 func TestToHelm_OCIArtifact_HTTPSchemeStrippedInsecure(t *testing.T) {
-	res := v1alpha1.OCMResource{
+	res := descruntime.Resource{
 		Type: helmChartType,
-		Content: rawJSON(t, map[string]interface{}{
+		Access: rawJSON(t, map[string]interface{}{
 			contentTypeKey:    ociArtifactType,
 			imageReferenceKey: "http://kind-registry:5000/example-app/interviews-chart:0.1.0",
 		}),
@@ -116,9 +112,9 @@ func TestToHelm_OCIArtifact_HTTPSchemeStrippedInsecure(t *testing.T) {
 }
 
 func TestToKustomize_OCIArtifact_HTTPSchemeStrippedInsecure(t *testing.T) {
-	res := v1alpha1.OCMResource{
+	res := descruntime.Resource{
 		Type: kustomizeType,
-		Content: rawJSON(t, map[string]interface{}{
+		Access: rawJSON(t, map[string]interface{}{
 			contentTypeKey:    ociArtifactType,
 			imageReferenceKey: "http://kind-registry:5000/example-app/candidates-kustomization:v0.1.0",
 		}),
@@ -133,9 +129,9 @@ func TestToKustomize_OCIArtifact_HTTPSchemeStrippedInsecure(t *testing.T) {
 }
 
 func TestToKustomize_OCIArtifact_HTTPSSchemeSecure(t *testing.T) {
-	res := v1alpha1.OCMResource{
+	res := descruntime.Resource{
 		Type: kustomizeType,
-		Content: rawJSON(t, map[string]interface{}{
+		Access: rawJSON(t, map[string]interface{}{
 			contentTypeKey:    ociArtifactType,
 			imageReferenceKey: "https://registry.example.com/app/kustomize:v1",
 		}),
@@ -149,10 +145,9 @@ func TestToKustomize_OCIArtifact_HTTPSSchemeSecure(t *testing.T) {
 }
 
 func TestToKustomize_OCIArtifact(t *testing.T) {
-	res := v1alpha1.OCMResource{
-		Name: "podinfo-kustomize",
+	res := descruntime.Resource{
 		Type: kustomizeType,
-		Content: rawJSON(t, map[string]interface{}{
+		Access: rawJSON(t, map[string]interface{}{
 			contentTypeKey:    ociArtifactType,
 			imageReferenceKey: "demo.goharbor.io/kden-test/kustomize/podinfo:v0.1.0",
 		}),
@@ -167,7 +162,7 @@ func TestToKustomize_OCIArtifact(t *testing.T) {
 }
 
 func TestToKustomize_InvalidType(t *testing.T) {
-	res := v1alpha1.OCMResource{
+	res := descruntime.Resource{
 		Type: helmChartType,
 	}
 
@@ -176,9 +171,9 @@ func TestToKustomize_InvalidType(t *testing.T) {
 }
 
 func TestToKustomize_InvalidOCIReference(t *testing.T) {
-	res := v1alpha1.OCMResource{
+	res := descruntime.Resource{
 		Type: kustomizeType,
-		Content: rawJSON(t, map[string]interface{}{
+		Access: rawJSON(t, map[string]interface{}{
 			contentTypeKey:    ociArtifactType,
 			imageReferenceKey: "invalid-ref",
 		}),
@@ -188,8 +183,11 @@ func TestToKustomize_InvalidOCIReference(t *testing.T) {
 	require.Error(t, err)
 }
 
-func rawJSON(t *testing.T, obj interface{}) runtime.RawExtension {
+// rawJSON returns obj as an access specification the way the descriptor codec decodes it.
+func rawJSON(t *testing.T, obj interface{}) ocmruntime.Typed {
 	data, err := json.Marshal(obj)
 	require.NoError(t, err)
-	return runtime.RawExtension{Raw: data}
+	raw := &ocmruntime.Raw{}
+	require.NoError(t, json.Unmarshal(data, raw))
+	return raw
 }

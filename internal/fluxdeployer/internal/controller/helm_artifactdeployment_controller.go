@@ -65,12 +65,7 @@ func (r *HelmArtifactDeploymentReconciler) Reconcile(ctx context.Context, req ct
 	patch := client.MergeFrom(originalDeployment)
 
 	// reconcile the single OCM resource of type "helmChart"; reject spec with multiple matches
-	var matches []konfidencev1alpha1.OCMResource
-	for _, ocmResource := range deployment.Spec.Component.Resources {
-		if ocmResource.Type == ocmResourceTypeHelmChart {
-			matches = append(matches, ocmResource)
-		}
-	}
+	matches, resourceErr := resourcesOfType(deployment.Spec.Component, ocmResourceTypeHelmChart)
 
 	if len(matches) > 1 {
 		msg := fmt.Sprintf("expected exactly one OCM resource of type %q, found %d; refusing to reconcile", ocmResourceTypeHelmChart, len(matches))
@@ -85,8 +80,7 @@ func (r *HelmArtifactDeploymentReconciler) Reconcile(ctx context.Context, req ct
 		return ctrl.Result{}, fmt.Errorf("%s", msg)
 	}
 
-	var resourceErr error
-	if len(matches) == 0 {
+	if resourceErr == nil && len(matches) == 0 {
 		resourceErr = fmt.Errorf("no OCM resource of type %q in the artifact", ocmResourceTypeHelmChart)
 	}
 
