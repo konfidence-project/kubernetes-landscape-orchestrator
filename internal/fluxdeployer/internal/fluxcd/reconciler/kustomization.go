@@ -19,6 +19,7 @@ import (
 
 	// see https://github.com/konfidence-project/konfidence/tree/main/api/v1alpha1
 	konfidencev1alpha1 "github.com/konfidence-project/konfidence/api/v1alpha1"
+	"github.com/konfidence-project/kubernetes-landscape-orchestrator/internal/fluxdeployer/internal/condition"
 
 	"github.com/konfidence-project/kubernetes-landscape-orchestrator/internal/fluxdeployer/internal/fluxcd"
 )
@@ -111,13 +112,13 @@ func (r *KustomizationReconciler) mutateKustomization(
 func (r *KustomizationReconciler) mapStatusConditions(
 	deployment *konfidencev1alpha1.ArtifactDeployment, kustomization *kustomizev1.Kustomization) {
 
-	for _, condition := range kustomization.Status.Conditions {
-		if conditionType := mapKustomizationConditionType(condition.Type); conditionType != "" {
+	for _, fluxCondition := range kustomization.Status.Conditions {
+		if conditionType := mapKustomizationConditionType(fluxCondition.Type); conditionType != "" {
 			meta.SetStatusCondition(&deployment.Status.Conditions, metav1.Condition{
 				Type:               conditionType,
-				Status:             condition.Status,
-				Reason:             condition.Reason,
-				Message:            condition.Message,
+				Status:             fluxCondition.Status,
+				Reason:             fluxCondition.Reason,
+				Message:            fluxCondition.Message,
 				ObservedGeneration: deployment.Generation,
 				LastTransitionTime: metav1.Now(),
 			})
@@ -128,9 +129,9 @@ func (r *KustomizationReconciler) mapStatusConditions(
 func mapKustomizationConditionType(conditionType string) string {
 	switch conditionType {
 	case conditionTypeReady:
-		return konfidencev1alpha1.ArtifactDeployedCondition
+		return condition.ArtifactDeployed
 	case "Healthy":
-		return konfidencev1alpha1.AppHealthyCondition
+		return condition.AppHealthy
 	default:
 		return ""
 	}

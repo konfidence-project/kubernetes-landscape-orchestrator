@@ -9,6 +9,7 @@ import (
 	fluxmeta "github.com/fluxcd/pkg/apis/meta"
 	konfidencev1alpha1 "github.com/konfidence-project/konfidence/api/v1alpha1"
 	"github.com/konfidence-project/konfidence/pkg/deployer/deploymenttarget"
+	"github.com/konfidence-project/kubernetes-landscape-orchestrator/internal/fluxdeployer/internal/condition"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -146,7 +147,7 @@ var deploymentResultStallReasons = []string{
 
 // deploymentResultStall reads the stored condition, as the results check is skipped unless ArtifactDeployed is True.
 func deploymentResultStall(deployment *konfidencev1alpha1.ArtifactDeployment) *stallCause {
-	created := meta.FindStatusCondition(deployment.Status.Conditions, konfidencev1alpha1.DeploymentResultCreatedCondition)
+	created := meta.FindStatusCondition(deployment.Status.Conditions, condition.DeploymentResultCreated)
 	if created == nil || created.Status != metav1.ConditionFalse || !slices.Contains(deploymentResultStallReasons, created.Reason) {
 		return nil
 	}
