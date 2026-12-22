@@ -9,6 +9,7 @@ import (
 
 	konfidencev1alpha1 "github.com/konfidence-project/konfidence/api/v1alpha1"
 	"github.com/konfidence-project/kubernetes-landscape-orchestrator/internal/deploymenttarget"
+	"github.com/konfidence-project/kubernetes-landscape-orchestrator/internal/fluxdeployer/internal/condition"
 	"github.com/konfidence-project/kubernetes-landscape-orchestrator/pkg/deploymentresult"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -331,9 +332,9 @@ func TestDeploymentResultStatusUpdater_RejectsAllResultsAndPublishesExposureFail
 	deployment := &konfidencev1alpha1.ArtifactDeployment{
 		ObjectMeta: metav1.ObjectMeta{Name: artifactName, Namespace: "landscape", Generation: 4},
 		Status: konfidencev1alpha1.ArtifactDeploymentStatus{Conditions: []metav1.Condition{
-			{Type: konfidencev1alpha1.ArtifactFetchedCondition, Status: metav1.ConditionTrue},
-			{Type: konfidencev1alpha1.ArtifactDeployedCondition, Status: metav1.ConditionTrue},
-			{Type: konfidencev1alpha1.AppHealthyCondition, Status: metav1.ConditionTrue},
+			{Type: condition.ArtifactFetched, Status: metav1.ConditionTrue},
+			{Type: condition.ArtifactDeployed, Status: metav1.ConditionTrue},
+			{Type: condition.AppHealthy, Status: metav1.ConditionTrue},
 		}},
 	}
 	service := svc(apiPortName, "landscape", map[string]string{
@@ -368,7 +369,7 @@ func TestDeploymentResultStatusUpdater_RejectsAllResultsAndPublishesExposureFail
 	if len(deployment.Status.DeploymentResults) != 0 {
 		t.Fatalf("DeploymentResults: got %d, want none", len(deployment.Status.DeploymentResults))
 	}
-	created := meta.FindStatusCondition(deployment.Status.Conditions, konfidencev1alpha1.DeploymentResultCreatedCondition)
+	created := meta.FindStatusCondition(deployment.Status.Conditions, condition.DeploymentResultCreated)
 	if created == nil || created.Status != metav1.ConditionFalse || created.Reason != artifactDeploymentStalledReasonExposePortNotFound {
 		t.Errorf("DeploymentResultCreated: got %#v, want False/%s", created, artifactDeploymentStalledReasonExposePortNotFound)
 	}
@@ -397,9 +398,9 @@ func TestDeploymentResultStatusUpdater_ClearsExposureFailureOnceFixed(t *testing
 		ObjectMeta: metav1.ObjectMeta{Name: artifactName, Namespace: service.Namespace},
 		Status: konfidencev1alpha1.ArtifactDeploymentStatus{
 			Conditions: []metav1.Condition{
-				{Type: konfidencev1alpha1.ArtifactDeployedCondition, Status: metav1.ConditionTrue},
+				{Type: condition.ArtifactDeployed, Status: metav1.ConditionTrue},
 				{
-					Type:   konfidencev1alpha1.DeploymentResultCreatedCondition,
+					Type:   condition.DeploymentResultCreated,
 					Status: metav1.ConditionFalse,
 					Reason: artifactDeploymentStalledReasonExposePortUnsupportedProtocol,
 				},
@@ -426,7 +427,7 @@ func TestDeploymentResultStatusUpdater_ClearsExposureFailureOnceFixed(t *testing
 	if len(deployment.Status.DeploymentResults) != 1 {
 		t.Fatalf("DeploymentResults: got %d, want 1", len(deployment.Status.DeploymentResults))
 	}
-	if !meta.IsStatusConditionTrue(deployment.Status.Conditions, konfidencev1alpha1.DeploymentResultCreatedCondition) {
+	if !meta.IsStatusConditionTrue(deployment.Status.Conditions, condition.DeploymentResultCreated) {
 		t.Error("DeploymentResultCreated: got non-true, want true")
 	}
 	if cause := deploymentResultStall(deployment); cause != nil {
@@ -445,7 +446,7 @@ func TestDeploymentResultStatusUpdater_DiscoversServicesOnlyOnTarget(t *testing.
 	deployment := &konfidencev1alpha1.ArtifactDeployment{
 		ObjectMeta: metav1.ObjectMeta{Name: artifactName, Namespace: landscapeNS},
 		Status: konfidencev1alpha1.ArtifactDeploymentStatus{Conditions: []metav1.Condition{
-			{Type: konfidencev1alpha1.ArtifactDeployedCondition, Status: metav1.ConditionTrue},
+			{Type: condition.ArtifactDeployed, Status: metav1.ConditionTrue},
 		}},
 	}
 	service := svc("remote-service", deployment.Namespace, map[string]string{
@@ -477,10 +478,10 @@ func TestDeploymentResultStatusUpdater_RemoteListFailurePreservesResults(t *test
 		Status: konfidencev1alpha1.ArtifactDeploymentStatus{
 			DeploymentResults: []konfidencev1alpha1.DeploymentResult{{Name: candidatesResult}},
 			Conditions: []metav1.Condition{
-				{Type: konfidencev1alpha1.ArtifactFetchedCondition, Status: metav1.ConditionTrue},
-				{Type: konfidencev1alpha1.ArtifactDeployedCondition, Status: metav1.ConditionTrue},
-				{Type: konfidencev1alpha1.AppHealthyCondition, Status: metav1.ConditionTrue},
-				{Type: konfidencev1alpha1.DeploymentResultCreatedCondition, Status: metav1.ConditionTrue},
+				{Type: condition.ArtifactFetched, Status: metav1.ConditionTrue},
+				{Type: condition.ArtifactDeployed, Status: metav1.ConditionTrue},
+				{Type: condition.AppHealthy, Status: metav1.ConditionTrue},
+				{Type: condition.DeploymentResultCreated, Status: metav1.ConditionTrue},
 				{Type: konfidencev1alpha1.ArtifactDeploymentReadyCondition, Status: metav1.ConditionTrue},
 			},
 		},
@@ -499,11 +500,11 @@ func TestDeploymentResultStatusUpdater_RemoteListFailurePreservesResults(t *test
 	if len(deployment.Status.DeploymentResults) != 1 || deployment.Status.DeploymentResults[0].Name != candidatesResult {
 		t.Errorf("DeploymentResults: got %+v, want the previously published result", deployment.Status.DeploymentResults)
 	}
-	for _, conditionType := range []string{konfidencev1alpha1.DeploymentResultCreatedCondition, konfidencev1alpha1.ArtifactDeploymentReadyCondition} {
-		condition := meta.FindStatusCondition(deployment.Status.Conditions, conditionType)
-		if condition == nil || condition.Status != metav1.ConditionFalse || condition.Reason != deploymentResultDiscoveryFailed ||
-			!strings.Contains(condition.Message, "remote service list denied") {
-			t.Errorf("%s: got %#v, want False/%s with remote error", conditionType, condition, deploymentResultDiscoveryFailed)
+	for _, conditionType := range []string{condition.DeploymentResultCreated, konfidencev1alpha1.ArtifactDeploymentReadyCondition} {
+		got := meta.FindStatusCondition(deployment.Status.Conditions, conditionType)
+		if got == nil || got.Status != metav1.ConditionFalse || got.Reason != deploymentResultDiscoveryFailed ||
+			!strings.Contains(got.Message, "remote service list denied") {
+			t.Errorf("%s: got %#v, want False/%s with remote error", conditionType, got, deploymentResultDiscoveryFailed)
 		}
 	}
 }

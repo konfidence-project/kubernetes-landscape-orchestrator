@@ -18,6 +18,7 @@ import (
 
 	// see https://github.com/konfidence-project/konfidence/tree/main/api/v1alpha1
 	konfidencev1alpha1 "github.com/konfidence-project/konfidence/api/v1alpha1"
+	"github.com/konfidence-project/kubernetes-landscape-orchestrator/internal/fluxdeployer/internal/condition"
 	"github.com/konfidence-project/kubernetes-landscape-orchestrator/internal/fluxdeployer/internal/fluxcd"
 )
 
@@ -129,13 +130,13 @@ func (r *HelmReleaseReconciler) getHelmChart(
 func (r *HelmReleaseReconciler) mapStatusConditionsFromHelmChart(
 	deployment *konfidencev1alpha1.ArtifactDeployment, helmChart *sourcev1.HelmChart) bool {
 
-	for _, condition := range helmChart.Status.Conditions {
-		if conditionType := mapHelmChartConditionType(condition.Type); conditionType != "" {
+	for _, fluxCondition := range helmChart.Status.Conditions {
+		if conditionType := mapHelmChartConditionType(fluxCondition.Type); conditionType != "" {
 			meta.SetStatusCondition(&deployment.Status.Conditions, metav1.Condition{
 				Type:               conditionType,
-				Status:             condition.Status,
-				Reason:             condition.Reason,
-				Message:            condition.Message,
+				Status:             fluxCondition.Status,
+				Reason:             fluxCondition.Reason,
+				Message:            fluxCondition.Message,
 				ObservedGeneration: deployment.Generation,
 				LastTransitionTime: metav1.Now(),
 			})
@@ -148,7 +149,7 @@ func (r *HelmReleaseReconciler) mapStatusConditionsFromHelmChart(
 func mapHelmChartConditionType(conditionType string) string {
 	switch conditionType {
 	case conditionTypeReady:
-		return konfidencev1alpha1.ArtifactFetchedCondition
+		return condition.ArtifactFetched
 	default:
 		return ""
 	}
@@ -157,13 +158,13 @@ func mapHelmChartConditionType(conditionType string) string {
 func (r *HelmReleaseReconciler) mapStatusConditionsFromHelmRelease(
 	deployment *konfidencev1alpha1.ArtifactDeployment, helmRelease *helmv2.HelmRelease) {
 
-	for _, condition := range helmRelease.Status.Conditions {
-		if conditionType := mapHelmReleaseConditionType(condition.Type); conditionType != "" {
+	for _, fluxCondition := range helmRelease.Status.Conditions {
+		if conditionType := mapHelmReleaseConditionType(fluxCondition.Type); conditionType != "" {
 			meta.SetStatusCondition(&deployment.Status.Conditions, metav1.Condition{
 				Type:               conditionType,
-				Status:             condition.Status,
-				Reason:             condition.Reason,
-				Message:            condition.Message,
+				Status:             fluxCondition.Status,
+				Reason:             fluxCondition.Reason,
+				Message:            fluxCondition.Message,
 				ObservedGeneration: deployment.Generation,
 				LastTransitionTime: metav1.Now(),
 			})
@@ -174,9 +175,9 @@ func (r *HelmReleaseReconciler) mapStatusConditionsFromHelmRelease(
 func mapHelmReleaseConditionType(conditionType string) string {
 	switch conditionType {
 	case conditionTypeReady:
-		return konfidencev1alpha1.ArtifactDeployedCondition
+		return condition.ArtifactDeployed
 	case "Released":
-		return konfidencev1alpha1.AppHealthyCondition
+		return condition.AppHealthy
 	default:
 		return ""
 	}

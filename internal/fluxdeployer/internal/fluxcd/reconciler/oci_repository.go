@@ -17,6 +17,7 @@ import (
 
 	// see https://github.com/konfidence-project/konfidence/tree/main/api/v1alpha1
 	konfidencev1alpha1 "github.com/konfidence-project/konfidence/api/v1alpha1"
+	"github.com/konfidence-project/kubernetes-landscape-orchestrator/internal/fluxdeployer/internal/condition"
 	"github.com/konfidence-project/kubernetes-landscape-orchestrator/internal/fluxdeployer/internal/fluxcd"
 )
 
@@ -99,13 +100,13 @@ func (r *OCIRepositoryReconciler) mutateOCIRepository(
 func (r *OCIRepositoryReconciler) mapStatusConditions(
 	deployment *konfidencev1alpha1.ArtifactDeployment, ociRepository *sourcev1.OCIRepository) {
 
-	for _, condition := range ociRepository.Status.Conditions {
-		if conditionType := mapOCIRepositoryConditionType(condition.Type); conditionType != "" {
+	for _, fluxCondition := range ociRepository.Status.Conditions {
+		if conditionType := mapOCIRepositoryConditionType(fluxCondition.Type); conditionType != "" {
 			meta.SetStatusCondition(&deployment.Status.Conditions, metav1.Condition{
 				Type:               conditionType,
-				Status:             condition.Status,
-				Reason:             condition.Reason,
-				Message:            condition.Message,
+				Status:             fluxCondition.Status,
+				Reason:             fluxCondition.Reason,
+				Message:            fluxCondition.Message,
 				ObservedGeneration: deployment.Generation,
 				LastTransitionTime: metav1.Now(),
 			})
@@ -116,7 +117,7 @@ func (r *OCIRepositoryReconciler) mapStatusConditions(
 func mapOCIRepositoryConditionType(conditionType string) string {
 	switch conditionType {
 	case conditionTypeReady:
-		return konfidencev1alpha1.ArtifactFetchedCondition
+		return condition.ArtifactFetched
 	default:
 		return ""
 	}

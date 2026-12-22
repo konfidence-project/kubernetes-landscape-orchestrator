@@ -17,6 +17,7 @@ import (
 	"github.com/konfidence-project/konfidence/pkg/deployer/deploymenttarget"
 	"github.com/konfidence-project/kubernetes-landscape-orchestrator/internal"
 	targetclients "github.com/konfidence-project/kubernetes-landscape-orchestrator/internal/deploymenttarget"
+	"github.com/konfidence-project/kubernetes-landscape-orchestrator/internal/fluxdeployer/internal/condition"
 	controllermocks "github.com/konfidence-project/kubernetes-landscape-orchestrator/internal/fluxdeployer/internal/controller/mocks"
 	fluxmocks "github.com/konfidence-project/kubernetes-landscape-orchestrator/internal/fluxdeployer/internal/fluxcd/mocks"
 	corev1 "k8s.io/api/core/v1"
@@ -314,7 +315,7 @@ var _ = Describe("Stalled condition on ArtifactDeployments", func() {
 		It("reports deployment results that share a (name, type)", func() {
 			d := helmDeployment()
 			d.Status.Conditions = []metav1.Condition{{
-				Type:               konfidencev1alpha1.DeploymentResultCreatedCondition,
+				Type:               condition.DeploymentResultCreated,
 				Status:             metav1.ConditionFalse,
 				Reason:             konfidencev1alpha1.ArtifactDeploymentStalledReasonDeploymentResultNotUnique,
 				Message:            `services "a" and "b" both declare it`,
@@ -333,11 +334,11 @@ var _ = Describe("Stalled condition on ArtifactDeployments", func() {
 	It("pairs a duplicate deployment result stall with Ready=False from the real status updaters", func() {
 		d := newDeployment(internal.ArtifactTypeHelm, ocmResourceTypeHelmChart, helmOCIAccess)
 		d.Status.Conditions = []metav1.Condition{
-			condition(konfidencev1alpha1.ArtifactFetchedCondition, metav1.ConditionTrue, "Fetched"),
-			condition(konfidencev1alpha1.ArtifactDeployedCondition, metav1.ConditionTrue, "Deployed"),
-			condition(konfidencev1alpha1.AppHealthyCondition, metav1.ConditionTrue, "Healthy"),
-			condition(konfidencev1alpha1.DeploymentResultCreatedCondition, metav1.ConditionTrue, "Created"),
-			condition(konfidencev1alpha1.ArtifactDeploymentReadyCondition, metav1.ConditionTrue, "Ready"),
+			newCondition(condition.ArtifactFetched, metav1.ConditionTrue, "Fetched"),
+			newCondition(condition.ArtifactDeployed, metav1.ConditionTrue, "Deployed"),
+			newCondition(condition.AppHealthy, metav1.ConditionTrue, "Healthy"),
+			newCondition(condition.DeploymentResultCreated, metav1.ConditionTrue, "Created"),
+			newCondition(konfidencev1alpha1.ArtifactDeploymentReadyCondition, metav1.ConditionTrue, "Ready"),
 		}
 		d.Status.DeploymentResults = []konfidencev1alpha1.DeploymentResult{{Name: "stale", Type: "http-k8s-service"}}
 		duplicate := func(name string) *corev1.Service {
@@ -364,7 +365,7 @@ var _ = Describe("Stalled condition on ArtifactDeployments", func() {
 		Expect(stalled).NotTo(BeNil())
 		Expect(stalled.Status).To(Equal(metav1.ConditionTrue))
 		Expect(stalled.Reason).To(Equal(konfidencev1alpha1.ArtifactDeploymentStalledReasonDeploymentResultNotUnique))
-		Expect(meta.IsStatusConditionFalse(got.Status.Conditions, konfidencev1alpha1.DeploymentResultCreatedCondition)).To(BeTrue())
+		Expect(meta.IsStatusConditionFalse(got.Status.Conditions, condition.DeploymentResultCreated)).To(BeTrue())
 		Expect(got.Status.DeploymentResults).To(BeEmpty(), "results from an earlier pass must not stay published")
 		ready := meta.FindStatusCondition(got.Status.Conditions, konfidencev1alpha1.ArtifactDeploymentReadyCondition)
 		Expect(ready).NotTo(BeNil())
@@ -375,10 +376,10 @@ var _ = Describe("Stalled condition on ArtifactDeployments", func() {
 	It("reports a Flux stall on a Ready deployment and sets Ready=False", func() {
 		d := newDeployment(internal.ArtifactTypeHelm, ocmResourceTypeHelmChart, helmOCIAccess)
 		d.Status.Conditions = []metav1.Condition{
-			condition(konfidencev1alpha1.ArtifactFetchedCondition, metav1.ConditionTrue, "Fetched"),
-			condition(konfidencev1alpha1.ArtifactDeployedCondition, metav1.ConditionTrue, "Deployed"),
-			condition(konfidencev1alpha1.AppHealthyCondition, metav1.ConditionTrue, "Healthy"),
-			condition(konfidencev1alpha1.DeploymentResultCreatedCondition, metav1.ConditionTrue, "Created"),
+			newCondition(condition.ArtifactFetched, metav1.ConditionTrue, "Fetched"),
+			newCondition(condition.ArtifactDeployed, metav1.ConditionTrue, "Deployed"),
+			newCondition(condition.AppHealthy, metav1.ConditionTrue, "Healthy"),
+			newCondition(condition.DeploymentResultCreated, metav1.ConditionTrue, "Created"),
 		}
 		repository := &sourcev1.HelmRepository{ObjectMeta: fluxMeta(stalledDeploymentName, 1)}
 		repository.Status.Conditions = fluxStalledConditions("URLInvalid", 1)
@@ -406,8 +407,8 @@ var _ = Describe("Stalled condition on ArtifactDeployments", func() {
 	It("keeps a duplicate deployment result stall while Flux reports the deployment in progress", func() {
 		d := newDeployment(internal.ArtifactTypeKustomize, ocmResourceTypeKustomize, kustomizeOCIAccess)
 		d.Status.Conditions = []metav1.Condition{
-			condition(konfidencev1alpha1.ArtifactDeployedCondition, metav1.ConditionUnknown, "Progressing"),
-			condition(konfidencev1alpha1.DeploymentResultCreatedCondition, metav1.ConditionFalse,
+			newCondition(condition.ArtifactDeployed, metav1.ConditionUnknown, "Progressing"),
+			newCondition(condition.DeploymentResultCreated, metav1.ConditionFalse,
 				konfidencev1alpha1.ArtifactDeploymentStalledReasonDeploymentResultNotUnique),
 			{
 				Type: konfidencev1alpha1.StalledCondition, Status: metav1.ConditionTrue, ObservedGeneration: 3,
@@ -482,11 +483,11 @@ var _ = Describe("Stalled condition on ArtifactDeployments", func() {
 		It("removes Reconciling once the deployment is Ready", func() {
 			d := kustomizeDeployment()
 			d.Status.Conditions = []metav1.Condition{
-				condition(konfidencev1alpha1.ArtifactFetchedCondition, metav1.ConditionTrue, "Fetched"),
-				condition(konfidencev1alpha1.ArtifactDeployedCondition, metav1.ConditionTrue, "Deployed"),
-				condition(konfidencev1alpha1.AppHealthyCondition, metav1.ConditionTrue, "Healthy"),
-				condition(konfidencev1alpha1.DeploymentResultCreatedCondition, metav1.ConditionTrue, "Created"),
-				condition(konfidencev1alpha1.ArtifactDeploymentReconcilingCondition, metav1.ConditionTrue, "Progressing"),
+				newCondition(condition.ArtifactFetched, metav1.ConditionTrue, "Fetched"),
+				newCondition(condition.ArtifactDeployed, metav1.ConditionTrue, "Deployed"),
+				newCondition(condition.AppHealthy, metav1.ConditionTrue, "Healthy"),
+				newCondition(condition.DeploymentResultCreated, metav1.ConditionTrue, "Created"),
+				newCondition(konfidencev1alpha1.ArtifactDeploymentReconcilingCondition, metav1.ConditionTrue, "Progressing"),
 			}
 			cl := newClient(d)
 			r := kustomizeReconciler(cl)
@@ -509,7 +510,7 @@ var _ = Describe("setLifecycleConditions", func() {
 	}
 
 	It("lets a stall win over Ready", func() {
-		d := deploymentWith(condition(konfidencev1alpha1.ArtifactDeploymentReadyCondition, metav1.ConditionTrue, "Ready"))
+		d := deploymentWith(newCondition(konfidencev1alpha1.ArtifactDeploymentReadyCondition, metav1.ConditionTrue, "Ready"))
 		setLifecycleConditions(d, &stallCause{reason: "ResourceInvalid", message: "broken"})
 
 		expectExclusiveLifecycle(d.Status.Conditions)
@@ -519,7 +520,7 @@ var _ = Describe("setLifecycleConditions", func() {
 	})
 
 	It("reports Reconciling with the reason Ready=False carries", func() {
-		d := deploymentWith(condition(konfidencev1alpha1.ArtifactDeploymentReadyCondition, metav1.ConditionFalse, "Progressing"))
+		d := deploymentWith(newCondition(konfidencev1alpha1.ArtifactDeploymentReadyCondition, metav1.ConditionFalse, "Progressing"))
 		setLifecycleConditions(d, nil)
 
 		expectExclusiveLifecycle(d.Status.Conditions)
@@ -537,7 +538,7 @@ var _ = Describe("setLifecycleConditions", func() {
 	})
 
 	It("keeps the last stall when the checks could not run", func() {
-		stalled := condition(konfidencev1alpha1.StalledCondition, metav1.ConditionTrue, "ResourceInvalid")
+		stalled := newCondition(konfidencev1alpha1.StalledCondition, metav1.ConditionTrue, "ResourceInvalid")
 		Expect(lastStall(deploymentWith(stalled))).To(Equal(&stallCause{reason: "ResourceInvalid", message: "from ResourceInvalid"}))
 		Expect(lastStall(deploymentWith())).To(BeNil())
 	})

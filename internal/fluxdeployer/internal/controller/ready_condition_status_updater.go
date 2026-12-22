@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	konfidencev1alpha1 "github.com/konfidence-project/konfidence/api/v1alpha1"
+	"github.com/konfidence-project/kubernetes-landscape-orchestrator/internal/fluxdeployer/internal/condition"
 	"k8s.io/apimachinery/pkg/api/meta"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -15,10 +16,10 @@ const reasonPending = "Pending"
 
 // pipelineConditions are the steps an ArtifactDeployment goes through, in order.
 var pipelineConditions = []string{
-	konfidencev1alpha1.ArtifactFetchedCondition,
-	konfidencev1alpha1.ArtifactDeployedCondition,
-	konfidencev1alpha1.AppHealthyCondition,
-	konfidencev1alpha1.DeploymentResultCreatedCondition,
+	condition.ArtifactFetched,
+	condition.ArtifactDeployed,
+	condition.AppHealthy,
+	condition.DeploymentResultCreated,
 }
 
 type ReadyConditionStatusUpdater struct {
@@ -28,8 +29,8 @@ type ReadyConditionStatusUpdater struct {
 // otherwise, carrying the reason of the first pipeline step that is not True.
 func (r *ReadyConditionStatusUpdater) MutateStatus(_ context.Context, deployment *konfidencev1alpha1.ArtifactDeployment) error {
 	conditions := deployment.Status.Conditions
-	if meta.IsStatusConditionTrue(conditions, konfidencev1alpha1.AppHealthyCondition) &&
-		meta.IsStatusConditionTrue(conditions, konfidencev1alpha1.DeploymentResultCreatedCondition) {
+	if meta.IsStatusConditionTrue(conditions, condition.AppHealthy) &&
+		meta.IsStatusConditionTrue(conditions, condition.DeploymentResultCreated) {
 		setReady(deployment, metav1.ConditionTrue, konfidencev1alpha1.ArtifactDeploymentReadyCondition,
 			"Successfully reconciled ArtifactDeployment")
 		return nil

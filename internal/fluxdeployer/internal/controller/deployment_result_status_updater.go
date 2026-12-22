@@ -10,6 +10,7 @@ import (
 
 	konfidencev1alpha1 "github.com/konfidence-project/konfidence/api/v1alpha1"
 	targethelpers "github.com/konfidence-project/konfidence/pkg/deployer/deploymenttarget"
+	"github.com/konfidence-project/kubernetes-landscape-orchestrator/internal/fluxdeployer/internal/condition"
 	"github.com/konfidence-project/kubernetes-landscape-orchestrator/internal/fluxdeployer/internal/fluxcd/utils"
 	"github.com/konfidence-project/kubernetes-landscape-orchestrator/pkg/deploymentresult"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -38,7 +39,7 @@ type DeploymentResultStatusUpdater struct {
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch
 
 func (d *DeploymentResultStatusUpdater) MutateStatus(ctx context.Context, deployment *konfidencev1alpha1.ArtifactDeployment) error {
-	if !meta.IsStatusConditionTrue(deployment.Status.Conditions, konfidencev1alpha1.ArtifactDeployedCondition) {
+	if !meta.IsStatusConditionTrue(deployment.Status.Conditions, condition.ArtifactDeployed) {
 		return nil
 	}
 	// detect exposable services of flux deployment by label
@@ -65,9 +66,9 @@ func (d *DeploymentResultStatusUpdater) MutateStatus(ctx context.Context, deploy
 
 	deployment.Status.DeploymentResults = deploymentResultServices
 	meta.SetStatusCondition(&deployment.Status.Conditions, metav1.Condition{
-		Type:               konfidencev1alpha1.DeploymentResultCreatedCondition,
+		Type:               condition.DeploymentResultCreated,
 		Status:             metav1.ConditionTrue,
-		Reason:             konfidencev1alpha1.DeploymentResultCreatedCondition,
+		Reason:             condition.DeploymentResultCreated,
 		Message:            "Successfully created DeploymentResult",
 		ObservedGeneration: deployment.Generation,
 		LastTransitionTime: metav1.Now(),
@@ -84,7 +85,7 @@ func setDeploymentResultFailure(deployment *konfidencev1alpha1.ArtifactDeploymen
 		deployment.Status.DeploymentResults = nil
 	}
 	meta.SetStatusCondition(&deployment.Status.Conditions, metav1.Condition{
-		Type:               konfidencev1alpha1.DeploymentResultCreatedCondition,
+		Type:               condition.DeploymentResultCreated,
 		Status:             metav1.ConditionFalse,
 		Reason:             reason,
 		Message:            message,

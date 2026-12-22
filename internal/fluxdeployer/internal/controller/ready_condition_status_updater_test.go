@@ -5,11 +5,12 @@ import (
 	"testing"
 
 	konfidencev1alpha1 "github.com/konfidence-project/konfidence/api/v1alpha1"
+	"github.com/konfidence-project/kubernetes-landscape-orchestrator/internal/fluxdeployer/internal/condition"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-func condition(conditionType string, status metav1.ConditionStatus, reason string) metav1.Condition {
+func newCondition(conditionType string, status metav1.ConditionStatus, reason string) metav1.Condition {
 	return metav1.Condition{Type: conditionType, Status: status, Reason: reason, Message: "from " + reason, LastTransitionTime: metav1.Now()}
 }
 
@@ -23,10 +24,10 @@ func TestReadyConditionStatusUpdater(t *testing.T) {
 		{
 			name: "healthy with results is ready",
 			conditions: []metav1.Condition{
-				condition(konfidencev1alpha1.ArtifactFetchedCondition, metav1.ConditionTrue, "Fetched"),
-				condition(konfidencev1alpha1.ArtifactDeployedCondition, metav1.ConditionTrue, "Deployed"),
-				condition(konfidencev1alpha1.AppHealthyCondition, metav1.ConditionTrue, "Healthy"),
-				condition(konfidencev1alpha1.DeploymentResultCreatedCondition, metav1.ConditionTrue, "Created"),
+				newCondition(condition.ArtifactFetched, metav1.ConditionTrue, "Fetched"),
+				newCondition(condition.ArtifactDeployed, metav1.ConditionTrue, "Deployed"),
+				newCondition(condition.AppHealthy, metav1.ConditionTrue, "Healthy"),
+				newCondition(condition.DeploymentResultCreated, metav1.ConditionTrue, "Created"),
 			},
 			wantStatus: metav1.ConditionTrue,
 			wantReason: konfidencev1alpha1.ArtifactDeploymentReadyCondition,
@@ -34,11 +35,11 @@ func TestReadyConditionStatusUpdater(t *testing.T) {
 		{
 			name: "a stall does not change Ready",
 			conditions: []metav1.Condition{
-				condition(konfidencev1alpha1.ArtifactFetchedCondition, metav1.ConditionTrue, "Fetched"),
-				condition(konfidencev1alpha1.ArtifactDeployedCondition, metav1.ConditionTrue, "Deployed"),
-				condition(konfidencev1alpha1.AppHealthyCondition, metav1.ConditionTrue, "Healthy"),
-				condition(konfidencev1alpha1.DeploymentResultCreatedCondition, metav1.ConditionTrue, "Created"),
-				condition(konfidencev1alpha1.StalledCondition, metav1.ConditionTrue, "URLInvalid"),
+				newCondition(condition.ArtifactFetched, metav1.ConditionTrue, "Fetched"),
+				newCondition(condition.ArtifactDeployed, metav1.ConditionTrue, "Deployed"),
+				newCondition(condition.AppHealthy, metav1.ConditionTrue, "Healthy"),
+				newCondition(condition.DeploymentResultCreated, metav1.ConditionTrue, "Created"),
+				newCondition(konfidencev1alpha1.StalledCondition, metav1.ConditionTrue, "URLInvalid"),
 			},
 			wantStatus: metav1.ConditionTrue,
 			wantReason: konfidencev1alpha1.ArtifactDeploymentReadyCondition,
@@ -51,9 +52,9 @@ func TestReadyConditionStatusUpdater(t *testing.T) {
 		{
 			name: "carries the reason of the first failing step",
 			conditions: []metav1.Condition{
-				condition(konfidencev1alpha1.ArtifactFetchedCondition, metav1.ConditionTrue, "Fetched"),
-				condition(konfidencev1alpha1.ArtifactDeployedCondition, metav1.ConditionFalse, "InstallFailed"),
-				condition(konfidencev1alpha1.AppHealthyCondition, metav1.ConditionFalse, "Unhealthy"),
+				newCondition(condition.ArtifactFetched, metav1.ConditionTrue, "Fetched"),
+				newCondition(condition.ArtifactDeployed, metav1.ConditionFalse, "InstallFailed"),
+				newCondition(condition.AppHealthy, metav1.ConditionFalse, "Unhealthy"),
 			},
 			wantStatus: metav1.ConditionFalse,
 			wantReason: "InstallFailed",
@@ -61,11 +62,11 @@ func TestReadyConditionStatusUpdater(t *testing.T) {
 		{
 			name: "stays ready while Flux reconciles",
 			conditions: []metav1.Condition{
-				condition(konfidencev1alpha1.ArtifactFetchedCondition, metav1.ConditionTrue, "Fetched"),
-				condition(konfidencev1alpha1.ArtifactDeployedCondition, metav1.ConditionUnknown, "Progressing"),
-				condition(konfidencev1alpha1.AppHealthyCondition, metav1.ConditionUnknown, "Progressing"),
-				condition(konfidencev1alpha1.DeploymentResultCreatedCondition, metav1.ConditionTrue, "Created"),
-				condition(konfidencev1alpha1.ArtifactDeploymentReadyCondition, metav1.ConditionTrue, "Ready"),
+				newCondition(condition.ArtifactFetched, metav1.ConditionTrue, "Fetched"),
+				newCondition(condition.ArtifactDeployed, metav1.ConditionUnknown, "Progressing"),
+				newCondition(condition.AppHealthy, metav1.ConditionUnknown, "Progressing"),
+				newCondition(condition.DeploymentResultCreated, metav1.ConditionTrue, "Created"),
+				newCondition(konfidencev1alpha1.ArtifactDeploymentReadyCondition, metav1.ConditionTrue, "Ready"),
 			},
 			wantStatus: metav1.ConditionTrue,
 			wantReason: "Ready",
@@ -73,8 +74,8 @@ func TestReadyConditionStatusUpdater(t *testing.T) {
 		{
 			name: "an unknown step is not ready on the first deploy",
 			conditions: []metav1.Condition{
-				condition(konfidencev1alpha1.ArtifactFetchedCondition, metav1.ConditionTrue, "Fetched"),
-				condition(konfidencev1alpha1.ArtifactDeployedCondition, metav1.ConditionUnknown, "Progressing"),
+				newCondition(condition.ArtifactFetched, metav1.ConditionTrue, "Fetched"),
+				newCondition(condition.ArtifactDeployed, metav1.ConditionUnknown, "Progressing"),
 			},
 			wantStatus: metav1.ConditionFalse,
 			wantReason: "Progressing",
@@ -82,12 +83,12 @@ func TestReadyConditionStatusUpdater(t *testing.T) {
 		{
 			name: "goes false again when the deployment results break",
 			conditions: []metav1.Condition{
-				condition(konfidencev1alpha1.ArtifactFetchedCondition, metav1.ConditionTrue, "Fetched"),
-				condition(konfidencev1alpha1.ArtifactDeployedCondition, metav1.ConditionTrue, "Deployed"),
-				condition(konfidencev1alpha1.AppHealthyCondition, metav1.ConditionTrue, "Healthy"),
-				condition(konfidencev1alpha1.DeploymentResultCreatedCondition, metav1.ConditionFalse,
+				newCondition(condition.ArtifactFetched, metav1.ConditionTrue, "Fetched"),
+				newCondition(condition.ArtifactDeployed, metav1.ConditionTrue, "Deployed"),
+				newCondition(condition.AppHealthy, metav1.ConditionTrue, "Healthy"),
+				newCondition(condition.DeploymentResultCreated, metav1.ConditionFalse,
 					konfidencev1alpha1.ArtifactDeploymentStalledReasonDeploymentResultNotUnique),
-				condition(konfidencev1alpha1.ArtifactDeploymentReadyCondition, metav1.ConditionTrue, "Ready"),
+				newCondition(konfidencev1alpha1.ArtifactDeploymentReadyCondition, metav1.ConditionTrue, "Ready"),
 			},
 			wantStatus: metav1.ConditionFalse,
 			wantReason: konfidencev1alpha1.ArtifactDeploymentStalledReasonDeploymentResultNotUnique,
@@ -95,13 +96,13 @@ func TestReadyConditionStatusUpdater(t *testing.T) {
 		{
 			name: "an invalid exposed port takes Ready down",
 			conditions: []metav1.Condition{
-				condition(konfidencev1alpha1.ArtifactFetchedCondition, metav1.ConditionTrue, "Fetched"),
-				condition(konfidencev1alpha1.ArtifactDeployedCondition, metav1.ConditionTrue, "Deployed"),
-				condition(konfidencev1alpha1.AppHealthyCondition, metav1.ConditionTrue, "Healthy"),
-				condition(konfidencev1alpha1.DeploymentResultCreatedCondition, metav1.ConditionFalse,
+				newCondition(condition.ArtifactFetched, metav1.ConditionTrue, "Fetched"),
+				newCondition(condition.ArtifactDeployed, metav1.ConditionTrue, "Deployed"),
+				newCondition(condition.AppHealthy, metav1.ConditionTrue, "Healthy"),
+				newCondition(condition.DeploymentResultCreated, metav1.ConditionFalse,
 					artifactDeploymentStalledReasonExposePortNotFound),
-				condition(konfidencev1alpha1.ArtifactDeploymentReadyCondition, metav1.ConditionTrue, "Ready"),
-				condition(konfidencev1alpha1.StalledCondition, metav1.ConditionTrue, artifactDeploymentStalledReasonExposePortNotFound),
+				newCondition(konfidencev1alpha1.ArtifactDeploymentReadyCondition, metav1.ConditionTrue, "Ready"),
+				newCondition(konfidencev1alpha1.StalledCondition, metav1.ConditionTrue, artifactDeploymentStalledReasonExposePortNotFound),
 			},
 			wantStatus: metav1.ConditionFalse,
 			wantReason: artifactDeploymentStalledReasonExposePortNotFound,
